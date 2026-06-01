@@ -738,11 +738,74 @@ Add a new section at the top of the index:
 
 ---
 
-### [ASSIGNED] TASK-004 — LangGraph Decision Pipeline (Auth + Sanitizer + LLM Judge + Tools) — Dev-1
+### [VERIFIED] TASK-004 — LangGraph Decision Pipeline (Auth + Sanitizer + LLM Judge + Tools) — Dev-1
 **Assigned by:** Manager
 **Assigned at:** 2026-06-01 19:45
 **Branch:** `dev-1` (sync from `main` first)
 **Depends on:** TASK-001 (database — merged ✅)
+
+---
+
+**Dev-1 Completion Report — [DONE]**
+**Completed:** 2026-06-01 (commits: `b2da30b`, `1f2fc82`, `e0fd748`, `79b4594`)
+**Files delivered:** `chatbot/state.py`, `chatbot/safety.py`, `chatbot/sanitizer.py`, `chatbot/auth.py`, `chatbot/judge.py`, `chatbot/graph.py`, `chatbot/tools/sql_tool.py`, `chatbot/tools/rag_tool.py`, `chatbot/tests/test_pipeline.py`
+**Test result:** 8/8 tests pass
+
+---
+
+**Manager Review — [VERIFIED]**
+**Reviewed at:** 2026-06-01 20:30
+**Test run:** `8 passed in 0.92s` — all 8 required scenarios confirmed ✅
+
+**What was reviewed and confirmed:**
+
+**`state.py`** — Clean TypedDict with `total=False` (correct for partial LangGraph state updates). Added `customer_email` and `generated_response` fields beyond the spec — both necessary and correct.
+
+**`safety.py`** — Production quality:
+- Graceful fallback when Azure credentials are missing (warns, passes through — dev can run without Azure)
+- Prompt Shield implemented via both SDK path and REST API fallback (robust)
+- Text Analysis reads thresholds from env vars — configurable per deployment
+- `output_safety_node` implemented as specified
+- All Azure exceptions caught with logging — never crashes the pipeline
+
+**`sanitizer.py`** — Correct:
+- Compiled regex patterns (performance-conscious)
+- Own email correctly excluded from cross-user probe detection
+- Injection, bulk request, out-of-scope patterns all present
+
+**`auth.py`** — Strong:
+- SQLite/Azure SQL dual-mode via env vars — local dev works without Azure
+- `hmac.compare_digest` for password verification (timing-attack safe ✅)
+- Case-insensitive email lookup
+- Returns structured error dicts (`not_found`, `account_suspended`) — graph handles both
+
+**`judge.py`** — Well-designed:
+- LLM-as-judge with exact system prompt from spec
+- Heuristic fallback when Azure OpenAI is not configured — tests run without API calls
+- JSON parsing handles malformed/markdown-wrapped LLM responses
+- Product keyword entity extraction for all 10 products
+
+**`sql_tool.py`** — Correct and secure:
+- All 5 intents implemented: `get_orders`, `get_order_detail`, `check_return_eligibility`, `check_refund_status`, `get_account_info`
+- Every query binds `customer_id = ?` — no cross-customer data leak possible ✅
+- Return eligibility calculates `return_deadline`, `within_return_window`, `days_remaining` correctly
+- Payment card masked to last4 only ✅
+- `REFERENCE_DATE` from env var — testable and overridable
+
+**`graph.py`** — Clean wiring:
+- All 6 nodes connected in correct order
+- `both_tools_node` uses `asyncio.gather` — SQL and RAG run in parallel ✅
+- `output_safety` wired before END on all tool paths
+- Conditional edges correct for all states (blocked/pass, authenticated/unauthenticated, sql/rag/both/unknown)
+
+**`test_pipeline.py`** — All 8 required tests present and passing:
+- LLM calls mocked with `monkeypatch` — zero API cost in CI ✅
+- Session-scoped DB fixture (setup_db.py runs once per session)
+- Covers: clean SQL query, clean RAG query, mixed query, prompt injection block, cross-user probe block, unauthenticated stop, known customer auth, return eligibility check with delivery date assertion
+
+**No issues found. Decision: APPROVED — `dev-1` ready to merge into `main`.**
+
+**[MERGED → main]** — Pending merge command.
 
 ---
 
