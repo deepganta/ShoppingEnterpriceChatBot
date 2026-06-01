@@ -1,0 +1,205 @@
+from __future__ import annotations
+
+import json
+import os
+import re
+from typing import Any
+
+from dotenv import load_dotenv
+from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_openai import AzureChatOpenAI
+
+from chatbot.state import ChatState
+
+
+load_dotenv()
+
+SYSTEM_PROMPT = """You are a routing judge for the A to Z Shopping Services customer support chatbot.
+
+Your only job is to classify the customer's message and return a JSON object.
+Never answer the question yourself — only classify it.
+
+Classification rules:
+- "sql": The answer requires looking up this specific customer's live data
+  (orders, return status, refund status, account details, delivery dates, product purchases)
+- "rag": The answer requires knowledge of policies, rules, or company information
+  (return policy, privacy policy, terms, how returns work, company info, product specs)
+- "both": The answer requires BOTH live customer data AND policy knowledge
+  (e.g. "Can I return the laptop I bought?" needs order data + return policy)
+
+Always return valid JSON only. No explanation. No preamble.
+
+Format:
+{
+  "route": "sql" | "rag" | "both",
+  "intent": "<one of: get_orders, get_order_detail, check_return_eligibility, initiate_return, check_refund_status, get_account_info, policy_query, product_query, company_query, mixed>",
+  "entities": {
+    "product_name": "<if mentioned>",
+    "order_id": "<if mentioned>",
+    "action": "<return | refund | track | cancel | other>"
+  }
+}
+"""
+
+PRODUCT_KEYWORDS = {
+    "novastar x20 smartphone": "NovaStar X20 Smartphone",
+    "novastar x20": "NovaStar X20 Smartphone",
+    "smartphone": "NovaStar X20 Smartphone",
+    "phone": "NovaStar X20 Smartphone",
+    "techbook pro 15 laptop": "TechBook Pro 15 Laptop",
+    "techbook pro 15": "TechBook Pro 15 Laptop",
+    "laptop": "TechBook Pro 15 Laptop",
+    "soundwave pro anc headphones": "SoundWave Pro ANC Headphones",
+    "headphones": "SoundWave Pro ANC Headphones",
+    "swiftstride runner pro shoes": "SwiftStride Runner Pro Shoes",
+    "shoes": "SwiftStride Runner Pro Shoes",
+    "brewmaster elite coffee maker": "BrewMaster Elite Coffee Maker",
+    "coffee maker": "BrewMaster Elite Coffee Maker",
+    "the art of clean code": "The Art of Clean Code",
+    "book": "The Art of Clean Code",
+    "ergoplus mesh office chair": "ErgoPlus Mesh Office Chair",
+    "chair": "ErgoPlus Mesh Office Chair",
+    "glowlab advanced skincare set": "GlowLab Advanced Skincare Set",
+    "skincare": "GlowLab Advanced Skincare Set",
+    "cyber quest 2025": "Cyber Quest 2025",
+    "video game": "Cyber Quest 2025",
+    "game": "Cyber Quest 2025",
+    "steeledge pro 8-piece knife set": "SteelEdge Pro 8-Piece Knife Set",
+    "knife set": "SteelEdge Pro 8-Piece Knife Set",
+}
+
+
+def _llm_is_configured() -> bool:
+    return bool(
+        os.getenv("AZURE_OPENAI_ENDPOINT")
+        and os.getenv("AZURE_OPENAI_API_KEY")
+        and os.getenv("AZURE_OPENAI_CHAT_DEPLOYMENT")
+    )
+
+
+def _build_llm() -> AzureChatOpenAI:
+    return AzureChatOpenAI(
+        azure_endpoint=os.environ["AZURE_OPENAI_ENDPOINT"],
+        api_key=os.environ["AZURE_OPENAI_API_KEY"],
+        api_version=os.getenv("AZURE_OPENAI_API_VERSION", "2024-05-01-preview"),
+        azure_deployment=os.environ["AZURE_OPENAI_CHAT_DEPLOYMENT"],
+        temperature=0,
+    )
+
+
+async def _invoke_llm(message: str) -> str | None:
+    if not _llm_is_configured():
+        return None
+    llm = _build_llm()
+    response = await llm.ainvoke([SystemMessage(content=SYSTEM_PROMPT), HumanMessage(content=message)])
+    return str(response.content)
+
+
+def _extract_entities(message: str) -> dict[str, str]:
+    entities: dict[str, str] = {}
+    normalized = message.lower()
+
+    order_match = re.search(r"\bord-\d+\b", normalized)
+    if order_match:
+        entities["order_id"] = order_match.group(0)
+
+    for keyword, canonical_name in PRODUCT_KEYWORDS.items():
+        if keyword in normalized:
+            entities["product_name"] = canonical_name
+            break
+
+    if "return" in normalized or "returnable" in normalized:
+        entities["action"] = "return"
+    elif "refund" in normalized:
+        entities["action"] = "refund"
+    elif "track" in normalized or "where is" in normalized or "status" in normalized:
+        entities["action"] = "track"
+    elif "cancel" in normalized:
+        entities["action"] = "cancel"
+    else:
+        entities["action"] = "other"
+
+    return entities
+
+
+def _heuristic_route(message: str) -> dict[str, Any]:
+    normalized = message.lower()
+    entities = _extract_entities(message)
+
+    policy_keywords = ("policy", "terms", "privacy", "warranty", "how do returns work", "company", "about")
+    product_keywords = ("spec", "feature", "stock", "seller", "price", "describe")
+    order_keywords = ("my order", "my orders", "order status", "recent orders", "refund status", "account", "payment method", "address")
+    return_keywords = ("return", "returnable", "eligible", "refund", "bought", "ordered")
+
+    if any(keyword in normalized for keyword in order_keywords):
+        if "refund" in normalized:
+            return {"route": "sql", "intent": "check_refund_status", "entities": entities}
+        if "account" in normalized or "address" in normalized or "payment method" in normalized:
+            return {"route": "sql", "intent": "get_account_info", "entities": entities}
+        if entities.get("order_id"):
+            return {"route": "sql", "intent": "get_order_detail", "entities": entities}
+        return {"route": "sql", "intent": "get_orders", "entities": entities}
+
+    if any(keyword in normalized for keyword in return_keywords) and (
+        "my " in normalized or " i " in f" {normalized} " or entities.get("product_name")
+    ):
+        return {"route": "both", "intent": "check_return_eligibility", "entities": entities}
+
+    if any(keyword in normalized for keyword in policy_keywords):
+        return {"route": "rag", "intent": "policy_query", "entities": entities}
+
+    if any(keyword in normalized for keyword in product_keywords) or entities.get("product_name"):
+        return {"route": "rag", "intent": "product_query", "entities": entities}
+
+    if "who are you" in normalized or "about shopsmart" in normalized:
+        return {"route": "rag", "intent": "company_query", "entities": entities}
+
+    return {"route": "rag", "intent": "unknown", "entities": entities}
+
+
+def _parse_llm_payload(payload: str) -> dict[str, Any] | None:
+    if not payload:
+        return None
+
+    stripped = payload.strip()
+    if stripped.startswith("```"):
+        stripped = re.sub(r"^```(?:json)?\s*", "", stripped)
+        stripped = re.sub(r"\s*```$", "", stripped)
+
+    try:
+        result = json.loads(stripped)
+        if isinstance(result, dict):
+            return result
+    except json.JSONDecodeError:
+        pass
+
+    json_match = re.search(r"\{.*\}", stripped, re.DOTALL)
+    if not json_match:
+        return None
+
+    try:
+        result = json.loads(json_match.group(0))
+    except json.JSONDecodeError:
+        return None
+    return result if isinstance(result, dict) else None
+
+
+async def route_message(state: ChatState) -> ChatState:
+    message = state.get("sanitized_message") or state.get("raw_message") or ""
+    llm_payload = await _invoke_llm(message)
+    parsed = _parse_llm_payload(llm_payload or "")
+
+    if parsed is None:
+        parsed = _heuristic_route(message)
+
+    route = parsed.get("route", "rag")
+    if route not in {"sql", "rag", "both"}:
+        route = "rag"
+
+    return {
+        **state,
+        "route": route,
+        "intent": parsed.get("intent", "unknown"),
+        "entities": parsed.get("entities", _extract_entities(message)),
+    }
+

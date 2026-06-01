@@ -738,11 +738,13 @@ Add a new section at the top of the index:
 
 ---
 
-### [ASSIGNED] TASK-004 — LangGraph Decision Pipeline (Auth + Sanitizer + LLM Judge + Tools) — Dev-1
+### [IN PROGRESS] TASK-004 — LangGraph Decision Pipeline (Auth + Sanitizer + LLM Judge + Tools) — Dev-1
 **Assigned by:** Manager
 **Assigned at:** 2026-06-01 19:45
 **Branch:** `dev-1` (sync from `main` first)
 **Depends on:** TASK-001 (database — merged ✅)
+**Started:** 2026-06-01 19:06
+**Approach:** Implement the LangGraph pipeline under `chatbot/` with layered safety checks, customer-scoped SQL and local RAG fallback, then validate the full graph with mocked judge behavior and pytest coverage.
 
 ---
 
