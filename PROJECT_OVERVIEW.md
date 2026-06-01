@@ -68,14 +68,16 @@ The chatbot decides which to use based on intent. For return eligibility checks 
 
 | Component | Azure Service | Purpose |
 |-----------|--------------|---------|
-| LLM | Azure OpenAI (GPT-4o) | Chat completions — understands intent, generates responses |
+| LLM | Azure OpenAI (GPT-4o) | Chat completions — accuracy is the priority |
 | Embeddings | Azure OpenAI (text-embedding-3-large) | Converts policy document chunks to vectors for RAG |
-| Vector Database | Azure AI Search | Stores and semantically searches embedded policy chunks |
-| SQL Database | Azure SQL (SQL Server) | Stores all customer, order, product, return, refund data |
-| Deployment | Azure AKS (Kubernetes) | Hosts the chatbot API as containerized microservice |
-| Secrets | Azure Key Vault | Stores all API keys and connection strings — never in code |
-| Monitoring | Azure Monitor + App Insights | Logs, traces, and alerts for production observability |
-| Auth (services) | Azure Managed Identity | Service-to-service auth — no credentials in environment |
+| Vector Database | Azure AI Search — **Free tier F1** | Stores and searches embedded policy chunks. Free tier is sufficient (3 indexes, 50MB, 10K docs). |
+| SQL Database | Azure SQL — **Free offer** | Stores all customer/order/product data. Free 32GB/12 months. |
+| Deployment | Azure **Container Apps** | Hosts the chatbot API. Serverless, free tier. Replaces AKS — same containerization without the cluster cost. |
+| Secrets | Azure Key Vault | API keys and connection strings. ~$0 at dev volume. |
+| Monitoring | Azure Monitor + App Insights — **Free tier** | Logs and traces. 5GB/month free. |
+| Auth (services) | Azure Managed Identity | Service-to-service auth — no credentials in code. |
+
+> **Note:** $200 Azure OpenAI credit. All other Azure services run on free tiers. With personal testing only, $200 covers a substantial amount of GPT-4o usage — no need to downgrade models.
 
 ### Orchestration Layer
 
