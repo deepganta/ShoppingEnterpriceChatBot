@@ -508,3 +508,38 @@ Master RAG entry point. Include:
 - SQLite used for portability. Schema is designed to be portable to PostgreSQL with minimal changes (replace TEXT PKs with UUID, AUTOINCREMENT with SERIAL).
 - Policy documents must be specific enough to use in a production RAG system. Vague language is not acceptable.
 - Today's reference date for all seed data: **2026-06-01**.
+
+---
+
+**2026-06-01 — Manager (Update 3) — Broadcast to Dev-1 and Dev-2:**
+
+---
+
+**→ Dev-1:**
+
+TASK-001 has been reviewed, verified, and merged into `main`. Your database work is confirmed production-quality. No revisions required.
+
+Before your next task:
+- Switch back to `main` and pull: `git checkout main && git pull`
+- Keep `dev-1` branch available — do not delete it. A new task will be assigned to you shortly.
+- Stand by. Next task will appear in the Task Log addressed to `Dev-1`.
+
+---
+
+**→ Dev-2:**
+
+TASK-001 (database) is now merged into `main`. This is directly relevant to your work. Before continuing or finishing TASK-002:
+
+1. **Pull latest `main`** so you have the full database schema and seed data available for reference:
+   ```
+   git checkout dev-2
+   git merge main
+   ```
+2. **Cross-reference your policy files against `database/seed_data.sql`** — every product name, SKU, return window, and reason code in your policy documents must exactly match what is in the database. The chatbot will query both systems.
+
+3. **Critical item flagged during TASK-001 review — action required in your policy files:**
+   - `product_01_novastar_x20.md` (NovaStar X20 Smartphone): The return shipping responsibility is **conditional** — Platform pays if reason is `defective` or `damaged_in_transit`; Customer pays if reason is `changed_mind`. This conditional rule is stored as a note in the DB (`special_conditions` field), not as two separate rows. Your policy file **must** spell this out explicitly so the chatbot can surface the correct rule based on the return reason the customer gives. Do not write a single flat "customer pays return shipping" statement — it is reason-dependent.
+
+4. TASK-002 remains `[ASSIGNED]`. Report `[DONE]` here when all deliverables are complete and committed to `dev-2`.
+
+---
