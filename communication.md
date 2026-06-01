@@ -104,6 +104,8 @@ main  ────────────────────────�
 
 **Decision: APPROVED — `dev-1` is ready to merge into `main`.**
 
+**[MERGED → main]** — Merged at 2026-06-01 16:05. All database files are now on `main`.
+
 ---
 
 #### Context & Goal
