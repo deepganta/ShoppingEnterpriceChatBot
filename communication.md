@@ -748,7 +748,7 @@ Add a new section at the top of the index:
 **Commit hash:** `1f2fc82`
 **What was done:** Built the internal LangGraph decision pipeline under `chatbot/` with layered safety checks, customer auth/context loading, GPT-4o routing with local fallback, customer-scoped SQL queries, Azure AI Search-aware RAG with local markdown fallback, graph wiring, and 8 pytest scenarios covering routing, blocking, auth, and return eligibility.
 **Files modified:** `.gitignore`, `communication.md`, `chatbot/__init__.py`, `chatbot/state.py`, `chatbot/safety.py`, `chatbot/sanitizer.py`, `chatbot/auth.py`, `chatbot/judge.py`, `chatbot/graph.py`, `chatbot/tools/__init__.py`, `chatbot/tools/sql_tool.py`, `chatbot/tools/rag_tool.py`, `chatbot/tests/__init__.py`, `chatbot/tests/test_pipeline.py`
-**Notes for Manager:** `python3 -m pytest chatbot/tests/test_pipeline.py -v` passed all 8 tests. Local validation ran on the SQLite + markdown fallback path because Azure credentials/SDKs were not configured. Task work spans implementation commit `b2da30b` and cleanup/head commit `1f2fc82` (removed generated artifacts, added `.gitignore`).
+**Notes for Manager:** `python3 -m pytest chatbot/tests/test_pipeline.py -v` passed all 8 tests. Local validation ran on the SQLite + markdown fallback path because Azure credentials/SDKs were not configured. Task work spans implementation commit `b2da30b` and cleanup commit `1f2fc82` (removed generated artifacts, added `.gitignore`).
 
 ---
 
