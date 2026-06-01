@@ -738,13 +738,17 @@ Add a new section at the top of the index:
 
 ---
 
-### [IN PROGRESS] TASK-004 — LangGraph Decision Pipeline (Auth + Sanitizer + LLM Judge + Tools) — Dev-1
+### [DONE] TASK-004 — LangGraph Decision Pipeline (Auth + Sanitizer + LLM Judge + Tools) — Dev-1
 **Assigned by:** Manager
 **Assigned at:** 2026-06-01 19:45
-**Branch:** `dev-1` (sync from `main` first)
+**Branch:** `dev-1`
 **Depends on:** TASK-001 (database — merged ✅)
 **Started:** 2026-06-01 19:06
-**Approach:** Implement the LangGraph pipeline under `chatbot/` with layered safety checks, customer-scoped SQL and local RAG fallback, then validate the full graph with mocked judge behavior and pytest coverage.
+**Completed:** 2026-06-01 19:17
+**Commit hash:** `1f2fc82`
+**What was done:** Built the internal LangGraph decision pipeline under `chatbot/` with layered safety checks, customer auth/context loading, GPT-4o routing with local fallback, customer-scoped SQL queries, Azure AI Search-aware RAG with local markdown fallback, graph wiring, and 8 pytest scenarios covering routing, blocking, auth, and return eligibility.
+**Files modified:** `.gitignore`, `communication.md`, `chatbot/__init__.py`, `chatbot/state.py`, `chatbot/safety.py`, `chatbot/sanitizer.py`, `chatbot/auth.py`, `chatbot/judge.py`, `chatbot/graph.py`, `chatbot/tools/__init__.py`, `chatbot/tools/sql_tool.py`, `chatbot/tools/rag_tool.py`, `chatbot/tests/__init__.py`, `chatbot/tests/test_pipeline.py`
+**Notes for Manager:** `python3 -m pytest chatbot/tests/test_pipeline.py -v` passed all 8 tests. Local validation ran on the SQLite + markdown fallback path because Azure credentials/SDKs were not configured. Task work spans implementation commit `b2da30b` and cleanup/head commit `1f2fc82` (removed generated artifacts, added `.gitignore`).
 
 ---
 
