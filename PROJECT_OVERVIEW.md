@@ -70,14 +70,62 @@ The chatbot decides which to use based on intent. For return eligibility checks 
 |-----------|--------------|---------|
 | LLM | Azure OpenAI (GPT-4o) | Chat completions — accuracy is the priority |
 | Embeddings | Azure OpenAI (text-embedding-3-large) | Converts policy document chunks to vectors for RAG |
+| **Input Safety** | **Azure AI Content Safety — Prompt Shield** | Detects prompt injection and jailbreak attempts using Microsoft's trained ML model. Runs before every LLM call. |
+| **Content Moderation** | **Azure AI Content Safety — Text Analysis** | Scores input and output for hate/violence/sexual/self-harm (0–6 severity). Blocks above configurable threshold. |
 | Vector Database | Azure AI Search — **Free tier F1** | Stores and searches embedded policy chunks. Free tier is sufficient (3 indexes, 50MB, 10K docs). |
 | SQL Database | Azure SQL — **Free offer** | Stores all customer/order/product data. Free 32GB/12 months. |
-| Deployment | Azure **Container Apps** | Hosts the chatbot API. Serverless, free tier. Replaces AKS — same containerization without the cluster cost. |
+| Deployment | Azure **Container Apps** | Hosts the chatbot API. Serverless, free tier. Replaces AKS. |
 | Secrets | Azure Key Vault | API keys and connection strings. ~$0 at dev volume. |
 | Monitoring | Azure Monitor + App Insights — **Free tier** | Logs and traces. 5GB/month free. |
 | Auth (services) | Azure Managed Identity | Service-to-service auth — no credentials in code. |
 
-> **Note:** $200 Azure OpenAI credit. All other Azure services run on free tiers. With personal testing only, $200 covers a substantial amount of GPT-4o usage — no need to downgrade models.
+> **Note:** $200 Azure OpenAI credit. All other Azure services run on free tiers. Azure Content Safety has a free tier (5,000 text records/month) which covers development volume.
+
+### Full Safety Pipeline (Industrial Standard)
+
+```
+Customer Message
+       │
+       ▼
+① Azure Content Safety — Prompt Shield
+   Microsoft ML model: is this a prompt injection or jailbreak?
+   If UNSAFE → block immediately, log attempt
+       │ safe
+       ▼
+② Azure Content Safety — Text Analysis
+   Scores: hate | violence | sexual | self-harm (0–6 each)
+   If any score ≥ threshold → block, return safe error
+       │ safe
+       ▼
+③ Custom Regex Sanitizer (free, instant)
+   - Cross-user data probing patterns
+   - Out-of-scope request patterns
+   - Platform-specific business rules
+       │ safe
+       ▼
+④ Auth Guard
+   Customer identity confirmed, context loaded
+       │
+       ▼
+⑤ LLM Judge (GPT-4o)
+   Routes to: SQL | RAG | Both
+       │
+       ▼
+⑥ SQL Tool / RAG Tool
+   Retrieves data and/or policy chunks
+       │
+       ▼
+⑦ GPT-4o Response Generator
+   Produces natural language answer
+       │
+       ▼
+⑧ Azure Content Safety — Output Check
+   Screen LLM response before it reaches customer
+   If unsafe → replace with safe fallback message
+       │
+       ▼
+  Response to Customer
+```
 
 ### Orchestration Layer
 

@@ -12,6 +12,18 @@ azure-identity>=1.16.0
 azure-core>=1.30.0
 
 # -----------------------------------------------------------------------------
+# Azure AI Content Safety
+# Used for: TWO-STAGE input/output safety pipeline (industrial standard)
+#   ① Prompt Shield — ML model that detects prompt injection & jailbreaks.
+#      Catches sophisticated attacks (multi-language, encoded, indirect)
+#      that regex patterns cannot. Runs BEFORE the input reaches the LLM.
+#   ② Text Analysis — scores content for hate/violence/sexual/self-harm
+#      on a 0–6 severity scale. Block threshold configurable per category.
+#   ③ Output check — LLM response is also screened before returning to user.
+# -----------------------------------------------------------------------------
+azure-ai-contentsafety>=1.0.0
+
+# -----------------------------------------------------------------------------
 # Azure OpenAI
 # Used for: LLM completions (GPT-4o), text embeddings (text-embedding-3-large)
 # Access via Azure OpenAI endpoint, not OpenAI directly

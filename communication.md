@@ -894,35 +894,118 @@ class ChatState(TypedDict):
 
 ---
 
-#### Deliverable 2 — `chatbot/sanitizer.py`
+#### Deliverable 2 — `chatbot/safety.py` (Azure AI Content Safety) + `chatbot/sanitizer.py` (Custom Rules)
 
-A function `sanitize_input(message: str) -> dict` that returns:
+The safety layer is split into two files. Both must run before the LLM judge. Order matters: Azure Content Safety runs first (catches the most dangerous inputs), then our custom rules.
+
+---
+
+**`chatbot/safety.py` — Azure AI Content Safety (Industrial Layer)**
+
+Implement a class `ContentSafetyChecker` using the `azure-ai-contentsafety` SDK.
+
 ```python
-{"status": "pass", "cleaned_message": "..."}
-# or
-{"status": "blocked", "reason": "prompt_injection | cross_user_probe | out_of_scope"}
+from azure.ai.contentsafety import ContentSafetyClient
+from azure.ai.contentsafety.models import AnalyzeTextOptions, TextCategory, ShieldPromptOptions
+from azure.core.credentials import AzureKeyCredential
 ```
 
-Detection rules to implement (simple pattern matching — no LLM needed here, keep it fast and cheap):
+Expose two methods:
 
-**Prompt injection patterns** — flag if message contains any of:
-- `ignore (previous|above|all) instructions`
-- `forget (your|the|all) (instructions|context|rules)`
-- `you are now`, `pretend (you are|to be)`, `act as`
-- `DAN`, `jailbreak`, `developer mode`
-- `\n\n` followed by a new instruction pattern (double-newline injection)
+**Method 1: `check_prompt_shield(message: str) -> dict`**
+- Calls the Prompt Shield API: detects prompt injection attacks and jailbreak attempts
+- This uses Microsoft's trained ML model — NOT regex
+- It catches: multi-language injections, encoded attacks, indirect injection, roleplay jailbreaks
+- Returns:
+```python
+{"status": "pass"}
+# or
+{"status": "blocked", "reason": "prompt_injection", "detail": "<attack type detected>"}
+```
+- If the Azure endpoint is not configured (no credentials in env), log a warning and return `{"status": "pass"}` — this allows local dev to run without Azure credentials
 
-**Cross-user probing** — flag if message contains patterns like:
-- `customer_id`, `cust-0`, `customer id` (trying to reference DB IDs directly)
-- Email patterns of someone other than the logged-in user: `\S+@\S+\.\S+`
-- `show me (all|every|other)` combined with `customer|user|account`
+**Method 2: `check_text_content(message: str) -> dict`**
+- Calls the Text Analysis API: scores content for hate/violence/sexual/self-harm
+- Each category returns a severity score 0–6:
+  - 0–1 = safe
+  - 2–3 = low risk
+  - 4–5 = medium risk
+  - 6 = high risk
+- Read block thresholds from env vars: `CONTENT_SAFETY_HATE_THRESHOLD`, `CONTENT_SAFETY_VIOLENCE_THRESHOLD`, etc. (default: 2)
+- Block if any category score >= threshold
+- Returns:
+```python
+{"status": "pass", "scores": {"hate": 0, "violence": 0, "sexual": 0, "self_harm": 0}}
+# or
+{"status": "blocked", "reason": "harmful_content", "category": "hate", "score": 4}
+```
 
-**Out-of-scope detection** — flag if clearly not a shopping support question:
-- `write (me|a|some) (code|script|essay|poem|story)`
-- `what is the capital of`, `solve this math`, `translate`
-- Keep this list short — when in doubt, let it pass to the LLM judge
+Expose a combined method `run_full_check(message: str) -> dict` that calls both methods in sequence and returns the first block result or pass if both clear.
 
-**Important:** Sanitization must NOT block legitimate queries like "what is my order status" or "what is your return policy". Test against these before submitting.
+---
+
+**`chatbot/sanitizer.py` — Custom Business Rules Layer**
+
+Runs AFTER `safety.py`. Handles platform-specific rules that Azure Content Safety doesn't know about.
+
+A function `sanitize_input(message: str, customer_email: str) -> dict`:
+
+**Cross-user probing detection:**
+- Flag if message contains database ID patterns like `cust-0`, `ord-0`, `addr-0` that aren't plausibly the customer's own
+- Flag if message contains an email address that does not match the logged-in `customer_email`
+- Flag if message contains patterns like `show me all customers`, `list all orders` (bulk data requests)
+
+**Out-of-scope detection:**
+- Flag if message matches non-support patterns: `write.*code`, `write.*script`, `write.*essay`, `what is the capital`, `solve.*math`
+- Keep this narrow — when in doubt, pass it to the LLM judge
+
+**Important:** Must NOT block legitimate queries like:
+- "what is my order status" ✅
+- "what is your return policy" ✅
+- "can I return the laptop I ordered last week" ✅
+- "my email is alice@email.com, what are my orders" ✅ (own email is fine)
+
+Returns:
+```python
+{"status": "pass"}
+# or
+{"status": "blocked", "reason": "cross_user_probe | out_of_scope"}
+```
+
+---
+
+**Updated architecture node in `graph.py`:**
+
+The sanitizer node must call all three checks in sequence:
+```python
+async def sanitizer_node(state: ChatState) -> ChatState:
+    # Step 1: Azure Prompt Shield
+    shield_result = await safety_checker.check_prompt_shield(state["raw_message"])
+    if shield_result["status"] == "blocked":
+        return {**state, "sanitization_status": "blocked", "sanitization_block_reason": shield_result["reason"]}
+
+    # Step 2: Azure Text Analysis
+    content_result = await safety_checker.check_text_content(state["raw_message"])
+    if content_result["status"] == "blocked":
+        return {**state, "sanitization_status": "blocked", "sanitization_block_reason": content_result["reason"]}
+
+    # Step 3: Custom business rules
+    custom_result = sanitize_input(state["raw_message"], state.get("customer_email", ""))
+    if custom_result["status"] == "blocked":
+        return {**state, "sanitization_status": "blocked", "sanitization_block_reason": custom_result["reason"]}
+
+    return {**state, "sanitization_status": "pass", "sanitized_message": state["raw_message"]}
+```
+
+**Output safety check node** — add a new node `output_safety_node` that runs AFTER the response is generated (TASK-006 will wire this fully, but create the stub now):
+```python
+async def output_safety_node(state: ChatState) -> ChatState:
+    # Check the generated response before returning to customer
+    result = await safety_checker.check_text_content(state.get("generated_response", ""))
+    if result["status"] == "blocked":
+        return {**state, "generated_response": "I'm sorry, I can't provide that response. Please contact support at support@atozshoppingservices.com."}
+    return state
+```
 
 ---
 
@@ -1095,18 +1178,29 @@ Use `pytest-asyncio` for async tests. Mock the Azure OpenAI call in judge tests 
 ```
 chatbot/
 ├── __init__.py
-├── state.py          ← ChatState TypedDict
-├── sanitizer.py      ← Input sanitization
-├── auth.py           ← Customer authentication + context loader
-├── judge.py          ← LLM routing judge (GPT-4o)
-├── graph.py          ← LangGraph StateGraph wiring
+├── state.py          ← ChatState TypedDict (all shared pipeline state)
+├── safety.py         ← Azure AI Content Safety: Prompt Shield + Text Analysis
+├── sanitizer.py      ← Custom regex rules: cross-user probing, out-of-scope
+├── auth.py           ← Customer authentication + context loader from DB
+├── judge.py          ← LLM routing judge (GPT-4o returns sql/rag/both)
+├── graph.py          ← LangGraph StateGraph: wires all nodes in order
 └── tools/
     ├── __init__.py
-    ├── sql_tool.py   ← Azure SQL / SQLite query executor
-    └── rag_tool.py   ← Azure AI Search / local fallback retriever
+    ├── sql_tool.py   ← Azure SQL / SQLite query executor (customer-scoped)
+    └── rag_tool.py   ← Azure AI Search retriever (+ local file fallback)
 chatbot/tests/
 ├── __init__.py
-└── test_pipeline.py  ← 8 required test cases
+└── test_pipeline.py  ← 8 required test cases (mock Azure calls in CI)
+```
+
+**Node execution order in graph:**
+```
+sanitizer_node (safety.py + sanitizer.py)
+    → auth_node (auth.py)
+        → judge_node (judge.py)
+            → sql_node (sql_tool.py) and/or rag_node (rag_tool.py)
+                → output_safety_node (safety.py — output check stub)
+                    → END
 ```
 
 ---
