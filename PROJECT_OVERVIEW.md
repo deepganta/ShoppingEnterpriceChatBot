@@ -1,12 +1,14 @@
-# ShopSmart Chatbot — Project Overview
+# A to Z Shopping Services — ShopSmart Chatbot — Project Overview
 
 > This document is the living reference for the entire project. It covers what we are building, why every decision was made, what every file does, the current build state, and what comes next. Update it whenever a major component is added or changed.
+
+**Company:** A to Z Shopping Services | **Platform:** AtoZ (ShopSmart internally) | **HQ:** Austin, Texas
 
 ---
 
 ## 1. What We Are Building
 
-**ShopSmart** is an Amazon-like e-commerce platform. The immediate deliverable is a **customer-facing AI chatbot** that handles the following interactions in real time:
+**A to Z Shopping Services** is an Amazon-like e-commerce marketplace. The immediate deliverable is a **customer-facing AI chatbot** that handles the following interactions in real time:
 
 | Customer Action | What the Chatbot Does |
 |---|---|
@@ -60,23 +62,70 @@ The chatbot decides which to use based on intent. For return eligibility checks 
 
 ---
 
-## 3. Technology Decisions
+## 3. Technology Stack & Decisions
 
-### SQLite
-**Why:** File-based, zero server setup, fully portable. The entire database is a single `.db` file. Ideal for development and prototyping. The schema is deliberately designed to migrate to PostgreSQL with minimal changes (swap `TEXT` PKs to `UUID`, `AUTOINCREMENT` to `SERIAL`).
+### Full Azure Stack (Production)
 
-**Why not PostgreSQL now:** Adding a server process increases setup friction at this stage. SQLite removes that friction without limiting the schema design.
+| Component | Azure Service | Purpose |
+|-----------|--------------|---------|
+| LLM | Azure OpenAI (GPT-4o) | Chat completions — understands intent, generates responses |
+| Embeddings | Azure OpenAI (text-embedding-3-large) | Converts policy document chunks to vectors for RAG |
+| Vector Database | Azure AI Search | Stores and semantically searches embedded policy chunks |
+| SQL Database | Azure SQL (SQL Server) | Stores all customer, order, product, return, refund data |
+| Deployment | Azure AKS (Kubernetes) | Hosts the chatbot API as containerized microservice |
+| Secrets | Azure Key Vault | Stores all API keys and connection strings — never in code |
+| Monitoring | Azure Monitor + App Insights | Logs, traces, and alerts for production observability |
+| Auth (services) | Azure Managed Identity | Service-to-service auth — no credentials in environment |
 
-### Python (`sqlite3` standard library)
-**Why:** No external dependencies. The `setup_db.py` script uses only Python's built-in `sqlite3` module. Any machine with Python 3 can run it. No `pip install` required.
+### Orchestration Layer
 
-### RAG (Retrieval Augmented Generation) for Policies
-**Why not hardcode policies in the DB:** Policies are prose documents with nuance — conditions, exceptions, edge cases, FAQs. Storing them as structured SQL rows loses the natural language context the LLM needs to answer questions accurately. RAG lets the chatbot retrieve the relevant policy chunk and reason over it in natural language.
+| Component | Technology | Purpose |
+|-----------|-----------|---------|
+| Agent Graph | **LangGraph** | Core decision engine — routes between SQL path and RAG path, manages conversation state and multi-turn memory |
+| LLM Interface | **LangChain (langchain-openai)** | Wraps Azure OpenAI in prompt templates, output parsers, tool definitions |
+| Tool Definitions | **LangChain Tools** | `query_database` tool (hits Azure SQL), `retrieve_policy` tool (hits Azure AI Search) |
+| API Framework | **FastAPI** | REST endpoint that receives customer messages and returns chatbot responses |
 
-**Why markdown:** Markdown is human-readable, version-controllable, easy to update, and chunks cleanly for embedding. Every policy file follows a consistent section structure so the RAG retrieval is predictable.
+### How LangGraph Drives the Chatbot
+
+```
+Customer message
+      │
+      ▼
+┌─────────────────────────────────────────────────────┐
+│              LangGraph State Machine                 │
+│                                                      │
+│  Node 1: Intent Classifier                          │
+│    → Is this a customer-data question?  ──► Node 2  │
+│    → Is this a policy question?         ──► Node 3  │
+│    → Is this both?                      ──► Both     │
+│                                                      │
+│  Node 2: SQL Query Tool                             │
+│    → Build SQL query from intent                    │
+│    → Execute against Azure SQL                      │
+│    → Return structured result                       │
+│                                                      │
+│  Node 3: RAG Retrieval Tool                        │
+│    → Embed customer query                           │
+│    → Search Azure AI Search index                  │
+│    → Return top-K policy chunks                     │
+│                                                      │
+│  Node 4: Response Generator                        │
+│    → Combine SQL result + policy chunks             │
+│    → Call GPT-4o with context                       │
+│    → Return natural language response               │
+└─────────────────────────────────────────────────────┘
+```
+
+### Local Development
+
+SQLite (via `setup_db.py`) is used locally only — it mirrors the Azure SQL schema exactly. No Azure account is required to run the project in development mode. All Azure services are swapped in via environment variables when deployed.
+
+### Why Markdown for Policies
+Policies are prose documents with nuance — conditions, exceptions, edge cases, FAQs. Storing them as structured SQL rows loses the natural language context. Markdown chunks cleanly for embedding, is human-readable, and is version-controlled. Every policy file follows a consistent section structure so RAG retrieval is predictable.
 
 ### Git Branching (main / dev-1 / dev-2)
-**Why:** Two developers (Dev-1 and Dev-2) work in parallel on completely separate file domains. Branch isolation prevents conflicts and ensures `main` is always stable. The Manager reviews each branch before merging.
+Two developers work in parallel on completely separate file domains. Branch isolation prevents conflicts and ensures `main` is always stable. The Manager reviews each branch before merging.
 
 ---
 
@@ -110,6 +159,8 @@ The chatbot decides which to use based on intent. For return eligibility checks 
 |------|---------|
 | `communication.md` | Team hub — all task assignments, developer reports, manager reviews, and merge decisions live here. The single source of truth for project progress. |
 | `PROJECT_OVERVIEW.md` | This file. Living reference for the full project. |
+| `requirements.txt` | All Python dependencies with version pins. Organized by category with comments explaining why each package is needed. Install with `pip install -r requirements.txt`. |
+| `.env.example` | Template for all required environment variables. Copy to `.env` for local dev. In production, all values come from Azure Key Vault. Never commit `.env`. |
 
 ---
 
@@ -133,9 +184,9 @@ python3 database/setup_db.py
 
 | File | Purpose |
 |------|---------|
-| `policies/platform_policy.md` | Platform-wide rules that apply to all products and all customers. The chatbot loads this first for any policy question. Covers: return eligibility rules, all 7 return reason codes, item condition definitions, refund timelines by payment method, non-returnable categories, the return process step-by-step, dispute resolution, restocking fees, warranty vs return distinction, privacy, and payment security. |
-| `policies/policy_index.md` | Master RAG entry point. Contains a table of all 10 products with their return window, accepted reason codes, refund type, and restocking fees. Also includes platform-wide override rules and a chatbot decision tree for return requests. The chatbot should always load this first before deciding which product policy file to retrieve. |
-| `policies/products/product_01_novastar_x20.md` | NovaStar X20 Smartphone — 15-day return, full refund, 15% restocking if opened + changed_mind. Critical rule: IMEI registered = non-returnable. Conditional shipping: platform pays if defective, customer pays if changed_mind. |
+| `policies/platform_policy.md` | Platform-wide rules for A to Z Shopping Services. Covers: return eligibility, all 7 return reason codes, item condition definitions, refund timelines by payment method, non-returnable categories, step-by-step return process, dispute resolution, restocking fees, warranty vs return distinction, privacy, and payment security. |
+| `policies/policy_index.md` | Master RAG entry point. Contains a table of all 10 products (return window, reason codes, refund type) and all 8 company policy documents. Includes platform-wide override rules and a chatbot decision tree for return requests. The chatbot always loads this first. |
+| `policies/products/product_01_novastar_x20.md` | NovaStar X20 Smartphone — 15-day return, full refund, 15% restocking if opened + changed_mind. IMEI registered = non-returnable. Conditional shipping: platform pays if defective, customer pays if changed_mind. |
 | `policies/products/product_02_techbook_pro15.md` | TechBook Pro 15 Laptop — 30-day return, full refund, any condition, 0% restocking. Platform pays return shipping. Accidental damage not covered. |
 | `policies/products/product_03_soundwave_anc.md` | SoundWave Pro ANC Headphones — 30-day return, full refund, any condition. Ear cushions and cables covered under 12-month warranty. |
 | `policies/products/product_04_swiftstride_shoes.md` | SwiftStride Runner Pro Shoes — 30-day return, unworn with tags, full refund. Outdoor wear on outsole voids return. |
@@ -145,6 +196,14 @@ python3 database/setup_db.py
 | `policies/products/product_08_glowlab_skincare.md` | GlowLab Advanced Skincare Set — 15-day return, unopened hygiene seal, store credit. One broken seal in the set voids the entire set. |
 | `policies/products/product_09_cyber_quest_2025.md` | Cyber Quest 2025 (Video Game) — 15-day return, unopened, store credit. Download code redeemed = non-returnable regardless of disc condition. |
 | `policies/products/product_10_steeldge_knife_set.md` | SteelEdge Pro 8-Piece Knife Set — 30-day return, any condition, full refund. All 8 knives + block must be returned. Partial sets rejected. |
+| `policies/company/about_company.md` | *(TASK-003 — pending)* Company overview, mission, business model, A-to-Z Guarantee summary, compliance posture. |
+| `policies/company/terms_and_conditions.md` | *(TASK-003 — pending)* Full legal T&C — account rules, prohibited activities, IP ownership, liability limits, governing law. |
+| `policies/company/privacy_policy.md` | *(TASK-003 — pending)* Data collection, use, storage, sharing, retention, CCPA/GDPR alignment, customer rights. |
+| `policies/company/cookie_policy.md` | *(TASK-003 — pending)* Cookie types, third-party cookies, opt-out instructions. |
+| `policies/company/buyer_protection_policy.md` | *(TASK-003 — pending)* A-to-Z Guarantee: coverage, claim process, resolution timelines, escalation. |
+| `policies/company/seller_marketplace_policy.md` | *(TASK-003 — pending)* Seller rules, prohibited items, performance standards, how customers report bad sellers. |
+| `policies/company/data_protection_policy.md` | *(TASK-003 — pending)* Encryption standards, access controls, breach response, Azure DPA, PCI-DSS compliance. |
+| `policies/company/intellectual_property_policy.md` | *(TASK-003 — pending)* Platform ownership, DMCA process, trademark, prohibited scraping/reproduction. |
 
 ---
 
@@ -246,17 +305,23 @@ The database has **22 tables** organized into 5 domains:
 | Component | Status | Branch | Notes |
 |-----------|--------|--------|-------|
 | `communication.md` — team hub | ✅ Complete | `main` | Live and in use |
+| `requirements.txt` — Python dependencies | ✅ Complete | `main` | All Azure + LangGraph packages |
+| `.env.example` — config template | ✅ Complete | `main` | Azure credentials template |
+| `PROJECT_OVERVIEW.md` — this file | ✅ Complete | `main` | Living reference |
 | `database/schema.sql` — 22 tables | ✅ Verified & Merged | `main` (from `dev-1`) | FK check clean |
 | `database/seed_data.sql` — seed data | ✅ Verified & Merged | `main` (from `dev-1`) | All 22 tables seeded |
 | `database/setup_db.py` — setup script | ✅ Verified & Merged | `main` (from `dev-1`) | Run to recreate `ecommerce.db` |
-| `policies/platform_policy.md` | ⚠️ Pending Review | `dev-2` | Files delivered, awaiting formal review & merge |
-| `policies/products/` — 10 product files | ⚠️ Pending Review | `dev-2` | Files delivered, awaiting formal review & merge |
-| `policies/policy_index.md` | ⚠️ Pending Review | `dev-2` | Files delivered, awaiting formal review & merge |
-| Chatbot LLM layer | 🔲 Not started | — | Next phase after policies are merged |
-| Chatbot DB query layer | 🔲 Not started | — | Next phase |
-| Chatbot RAG integration | 🔲 Not started | — | Next phase |
-| Customer login flow | 🔲 Not started | — | Next phase |
-| Return request flow | 🔲 Not started | — | Next phase |
+| `policies/platform_policy.md` | ⚠️ Pending Review | `main` (untracked origin) | Needs rebrand + formal review |
+| `policies/products/` — 10 product files | ⚠️ Pending Review | `main` (untracked origin) | Needs rebrand + formal review |
+| `policies/policy_index.md` | ⚠️ Pending Review | `main` (untracked origin) | Needs rebrand + formal review |
+| `policies/company/` — 8 company policy docs | 🔲 TASK-003 Assigned | `dev-2` | A to Z Shopping Services legal docs |
+| LangGraph agent graph | 🔲 Not started | — | Next phase — TASK-004 |
+| Azure SQL query tool | 🔲 Not started | — | Next phase — TASK-004 |
+| Azure AI Search RAG tool | 🔲 Not started | — | Next phase — TASK-005 |
+| FastAPI chatbot endpoint | 🔲 Not started | — | Next phase — TASK-006 |
+| Policy document embedding pipeline | 🔲 Not started | — | Index all policy docs into Azure AI Search |
+| Customer login / session context | 🔲 Not started | — | Next phase |
+| End-to-end conversation testing | 🔲 Not started | — | Final phase |
 
 ---
 
@@ -274,12 +339,32 @@ The database has **22 tables** organized into 5 domains:
 
 ## 11. Next Steps (Upcoming Tasks)
 
-1. **Manager review of TASK-002** (Dev-2 policy docs) — verify all 12 files against the spec, check conditional rules, confirm policy_index decision tree
-2. **Merge `dev-2` into `main`** after verification
-3. **TASK-003 (TBD)** — Build the chatbot query layer: Python functions that query `ecommerce.db` based on customer intent (get orders, check return eligibility, initiate return)
-4. **TASK-004 (TBD)** — Build the RAG pipeline: embed policy documents, set up vector search, wire into chatbot
-5. **TASK-005 (TBD)** — Build the chatbot LLM integration: connect query layer + RAG to an LLM, handle customer login context, generate responses
-6. **TASK-006 (TBD)** — End-to-end testing: simulate full customer conversations covering all return scenarios
+| Task | Assigned To | Description |
+|------|-------------|-------------|
+| TASK-003 (active) | Dev-2 | Rebrand all policies to "A to Z Shopping Services" + create 8 company policy docs |
+| TASK-004 (upcoming) | Dev-1 | Build LangGraph agent graph + Azure SQL query tool (Python) |
+| TASK-005 (upcoming) | Dev-2 | Build Azure AI Search RAG tool — embed all policy docs, create search index |
+| TASK-006 (upcoming) | Dev-1 | Build FastAPI chatbot endpoint + Azure OpenAI integration |
+| TASK-007 (upcoming) | Both | End-to-end conversation testing across all return and policy scenarios |
+
+---
+
+## 12. Getting Started (Local Development)
+
+```bash
+# 1. Clone and install dependencies
+pip install -r requirements.txt
+
+# 2. Set up environment
+cp .env.example .env
+# Edit .env with your Azure credentials
+
+# 3. Build the local SQLite database
+python3 database/setup_db.py
+
+# 4. Verify database
+# Expected output: 22 tables, all with row counts, FK check: clean
+```
 
 ---
 

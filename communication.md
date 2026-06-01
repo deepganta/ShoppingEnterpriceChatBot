@@ -341,6 +341,7 @@ Python script (`sqlite3` only, no external dependencies) that:
 **Completed:** 2026-06-01 11:45
 **Commit hash:** a1b2c3d
 **What was done:** Created comprehensive `platform_policy.md` covering all required e-commerce return processes and rules. Built the 10 specific product policy pages in `policies/products/` explicitly embedding the refund types, condition requirements, edge case rules, and tailored FAQs. Finally, constructed the `policy_index.md` RAG entry point containing the master product table, platform override rules, and the step-by-step logic decision tree.
+*Update:* Merged `main` to pull the latest `seed_data.sql`. Cross-referenced all policies with the DB schema. Corrected the allowed reason codes for NovaStar X20 and SwiftStride Shoes to strictly match the database constraints. Re-verified conditional shipping text for the NovaStar X20.
 **Files modified:** 
 - `policies/platform_policy.md`
 - `policies/products/product_01_novastar_x20.md`
@@ -355,7 +356,7 @@ Python script (`sqlite3` only, no external dependencies) that:
 - `policies/products/product_10_steeldge_knife_set.md`
 - `policies/policy_index.md`
 - `communication.md`
-**Notes for Manager:** All edge cases and strict return condition logic requested have been heavily documented across the individual files. Ready for review and merge!
+**Notes for Manager:** Feedback received! I have synced with `main` and verified all data against `seed_data.sql`. Mismatches in reason codes have been fixed to match the DB exactly, and the conditional shipping rule for the NovaStar is fully integrated. Ready for final review!
 
 ---
 
@@ -508,6 +509,7 @@ Master RAG entry point. Include:
 - SQLite used for portability. Schema is designed to be portable to PostgreSQL with minimal changes (replace TEXT PKs with UUID, AUTOINCREMENT with SERIAL).
 - Policy documents must be specific enough to use in a production RAG system. Vague language is not acceptable.
 - Today's reference date for all seed data: **2026-06-01**.
+- **Tech stack updated (2026-06-01):** Production deployment moves to full Azure. Azure OpenAI (GPT-4o + embeddings), Azure AI Search (vector DB for RAG), Azure SQL (production DB replacing SQLite), Azure AKS (deployment). LangGraph + LangChain are the two core orchestration modules. Local SQLite remains for development only.
 
 ---
 
@@ -541,5 +543,169 @@ TASK-001 (database) is now merged into `main`. This is directly relevant to your
    - `product_01_novastar_x20.md` (NovaStar X20 Smartphone): The return shipping responsibility is **conditional** — Platform pays if reason is `defective` or `damaged_in_transit`; Customer pays if reason is `changed_mind`. This conditional rule is stored as a note in the DB (`special_conditions` field), not as two separate rows. Your policy file **must** spell this out explicitly so the chatbot can surface the correct rule based on the return reason the customer gives. Do not write a single flat "customer pays return shipping" statement — it is reason-dependent.
 
 4. TASK-002 remains `[ASSIGNED]`. Report `[DONE]` here when all deliverables are complete and committed to `dev-2`.
+
+---
+
+### [ASSIGNED] TASK-003 — Company Policy Expansion & Rebrand — Dev-2
+**Assigned by:** Manager
+**Assigned at:** 2026-06-01 18:00
+**Branch:** `dev-2`
+
+---
+
+#### Context
+
+The company name is **A to Z Shopping Services**. All existing policy documents currently reference "ShopSmart" — this must be updated throughout. Additionally, the RAG knowledge base needs to be expanded beyond product return policies to include full company-level legal and operational policies, the same type of content you find on any real e-commerce platform's legal pages (Terms & Conditions, Privacy Policy, etc.).
+
+The chatbot will use these documents to answer questions like:
+- "What is your privacy policy?"
+- "What are the terms of using this platform?"
+- "How does A to Z Shopping Services handle my personal data?"
+- "What happens if there is a dispute with a seller?"
+- "What are my rights as a buyer?"
+
+These are real customer questions that must be answerable from the RAG knowledge base.
+
+---
+
+#### Deliverable 1 — Rebrand all existing policy files
+
+Update every file in `policies/` — find every mention of "ShopSmart" and replace it with **"A to Z Shopping Services"**. This includes:
+- `policies/platform_policy.md`
+- `policies/policy_index.md`
+- All 10 files in `policies/products/`
+
+The platform's short name / brand tagline can be **"AtoZ"** where a short form is needed.
+
+---
+
+#### Deliverable 2 — New folder: `policies/company/`
+
+Create the following **8 new policy documents** under `policies/company/`. Each document must be written as a real, professional legal/policy page — minimum 400 words per document. Vague, placeholder text is not acceptable. Write as if this will appear on the actual company website.
+
+---
+
+**`policies/company/about_company.md`**
+- Full company name: A to Z Shopping Services
+- Founded: 2021, headquartered in Austin, Texas
+- Mission statement: democratizing access to quality products across all categories
+- Business model: marketplace connecting verified sellers with customers, platform-fulfilled and seller-fulfilled options
+- Number of product categories (currently 5 parent, growing)
+- Customer-first commitment: A-to-Z Guarantee, 24/7 chatbot support, guaranteed return processing
+- Technology: AI-powered shopping assistant, personalized recommendations, real-time order tracking
+- Compliance: PCI-DSS, CCPA, GDPR-aligned data handling
+
+---
+
+**`policies/company/terms_and_conditions.md`**
+Full terms covering:
+- Acceptance of terms (by using the platform, customer agrees)
+- Account registration requirements (age 18+, accurate information, one account per person)
+- Prohibited activities (fraud, reselling restricted items, fake reviews, account sharing)
+- Intellectual property (all content on the platform belongs to A to Z Shopping Services or licensed sellers)
+- Limitation of liability (platform is a marketplace, not liable for seller-specific product issues beyond its guarantee)
+- Governing law (State of Texas, United States)
+- Modifications to terms (30-day notice for material changes)
+- Termination (platform reserves right to suspend accounts for policy violations)
+- At least 600 words of real legal-style prose
+
+---
+
+**`policies/company/privacy_policy.md`**
+Full privacy policy covering:
+- What data is collected (name, email, phone, address, payment tokens, order history, browsing history, device info)
+- Why it is collected (order fulfillment, fraud prevention, personalization, customer support)
+- How it is stored and protected (encrypted at rest and in transit, PCI-DSS for payment data, Azure-hosted infrastructure)
+- Data sharing (shared with sellers only as needed for fulfillment; never sold to third parties)
+- Customer rights (access, correction, deletion — submit request via account portal)
+- Data retention (order history: 7 years for legal/tax compliance; account data: 2 years after account closure)
+- Cookies (see separate Cookie Policy)
+- CCPA compliance (California residents)
+- GDPR-aligned practices (even though US-based, platform follows GDPR principles for international customers)
+- Contact for privacy requests: privacy@atozshoppingservices.com
+
+---
+
+**`policies/company/cookie_policy.md`**
+Covering:
+- What cookies are and how A to Z Shopping Services uses them
+- Types of cookies: essential (session, auth), functional (preferences), analytics (Azure App Insights, anonymized), marketing (opt-in only)
+- Third-party cookies (payment processors, analytics)
+- How to manage/disable cookies (browser settings, platform preference center)
+- Impact of disabling essential cookies (some features will not work)
+
+---
+
+**`policies/company/buyer_protection_policy.md`**
+The A-to-Z Guarantee for customers:
+- What it covers: items not received, items significantly not as described, return disputes with sellers
+- How to file a claim (via chatbot or account portal within 90 days of estimated delivery)
+- Resolution timeline: 3–5 business days for investigation, up to 14 days for complex cases
+- What A to Z Shopping Services will do: issue refund, replace item, or credit account
+- Limits: does not cover buyer's remorse beyond standard return window, items explicitly marked non-returnable
+- Escalation path if claim is denied: email disputes@atozshoppingservices.com
+
+---
+
+**`policies/company/seller_marketplace_policy.md`**
+Rules for sellers operating on the platform (even though seller auth is out of chatbot scope, customers ask about seller accountability):
+- Seller verification requirements (business registration, identity verification, bank account verification)
+- Prohibited items (counterfeit goods, hazardous materials, restricted substances, pirated content)
+- Seller performance standards (order defect rate < 1%, late shipment rate < 4%, cancellation rate < 2.5%)
+- Consequences of policy violations (warnings, listing suspension, account termination)
+- How A to Z Shopping Services protects customers from bad sellers (buyer protection, review monitoring, fraud detection)
+- How customers can report a seller: flag listing or contact support@atozshoppingservices.com
+
+---
+
+**`policies/company/data_protection_policy.md`**
+Internal-facing but publicly disclosed:
+- Data classification (customer PII, payment data, order data, behavioral data)
+- Encryption standards: AES-256 at rest, TLS 1.3 in transit
+- Access controls: role-based access, least privilege principle
+- Incident response: 72-hour breach notification obligation (GDPR-aligned)
+- Vendor/processor agreements: all Azure services are under Microsoft's DPA
+- Audit and compliance: annual third-party security audits, PCI-DSS Level 1 compliance
+- Data minimization: only collect what is necessary for the stated purpose
+
+---
+
+**`policies/company/intellectual_property_policy.md`**
+Covering:
+- All platform content (logos, UI, text, software) is owned by A to Z Shopping Services
+- Seller product listings: sellers retain ownership of their product content; grant platform a license to display it
+- Customer-submitted content (reviews, photos): customers grant a non-exclusive royalty-free license to display
+- DMCA / copyright infringement: how to submit a takedown notice (email legal@atozshoppingservices.com)
+- Trademark: "A to Z Shopping Services" and "AtoZ" are registered trademarks
+- Prohibited use: scraping, automated data collection, reproducing platform content without written permission
+
+---
+
+#### Deliverable 3 — Update `policies/policy_index.md`
+
+Add a new section at the top of the index:
+
+```
+## Company Policy Documents
+| Document | File | Summary |
+|----------|------|---------|
+| About the Company | company/about_company.md | Company overview, mission, model |
+| Terms & Conditions | company/terms_and_conditions.md | Platform rules, user obligations, legal terms |
+| Privacy Policy | company/privacy_policy.md | Data collection, use, retention, customer rights |
+| Cookie Policy | company/cookie_policy.md | Cookie types, opt-out instructions |
+| Buyer Protection (A-to-Z Guarantee) | company/buyer_protection_policy.md | Customer claim process, coverage, limits |
+| Seller Marketplace Policy | company/seller_marketplace_policy.md | Seller rules, prohibited items, performance standards |
+| Data Protection Policy | company/data_protection_policy.md | Encryption, access control, breach response |
+| Intellectual Property Policy | company/intellectual_property_policy.md | Ownership, DMCA, prohibited use |
+```
+
+---
+
+#### Done Criteria for TASK-003
+- All existing policy files rebranded from "ShopSmart" → "A to Z Shopping Services"
+- All 8 company policy documents created under `policies/company/`
+- `policy_index.md` updated with company policy table at the top
+- All documents are at least 400 words, written in professional legal/policy style
+- Commit to `dev-2` branch, report commit hash and full file list here
 
 ---
