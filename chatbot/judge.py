@@ -1,3 +1,9 @@
+"""LLM routing judge module using GPT-4o.
+
+Implements an LLM-as-a-judge pattern to classify customer messages. Instead of fragile
+keyword matching, GPT-4o determines whether the message requires querying the live SQL
+database, searching the RAG policy index, or both in parallel.
+"""
 from __future__ import annotations
 
 import json
@@ -14,6 +20,9 @@ from chatbot.state import ChatState
 
 load_dotenv()
 
+# The core routing instructions passed to GPT-4o.
+# It explicitly distinguishes between SQL (live data requests) and RAG (policy/rules questions)
+# and defines the output schema required by the pipeline.
 SYSTEM_PROMPT = """You are a routing judge for the A to Z Shopping Services customer support chatbot.
 
 Your only job is to classify the customer's message and return a JSON object.
@@ -41,6 +50,8 @@ Format:
 }
 """
 
+# Fallback dictionary to forcefully map known product name mentions to their canonical entity names,
+# ensuring the downstream SQL search works properly even if the LLM fails to extract exact matches.
 PRODUCT_KEYWORDS = {
     "novastar x20 smartphone": "NovaStar X20 Smartphone",
     "novastar x20": "NovaStar X20 Smartphone",
@@ -70,6 +81,10 @@ PRODUCT_KEYWORDS = {
 
 
 def _llm_is_configured() -> bool:
+    """Checks if Azure OpenAI environment variables are present.
+    
+    Allows local testing pipelines to gracefully fall back when API keys are absent.
+    """
     return bool(
         os.getenv("AZURE_OPENAI_ENDPOINT")
         and os.getenv("AZURE_OPENAI_API_KEY")
@@ -78,6 +93,11 @@ def _llm_is_configured() -> bool:
 
 
 def _build_llm() -> AzureChatOpenAI:
+    """Instantiates the AzureChatOpenAI client.
+    
+    Sets temperature=0 because the LLM is acting as a deterministic classifier,
+    not a creative generator. Consistency in routing is paramount.
+    """
     return AzureChatOpenAI(
         azure_endpoint=os.environ["AZURE_OPENAI_ENDPOINT"],
         api_key=os.environ["AZURE_OPENAI_API_KEY"],
@@ -88,6 +108,7 @@ def _build_llm() -> AzureChatOpenAI:
 
 
 async def _invoke_llm(message: str) -> str | None:
+    """Invokes the Azure OpenAI LLM to classify the message. Returns None if unconfigured."""
     if not _llm_is_configured():
         return None
     llm = _build_llm()
@@ -96,6 +117,14 @@ async def _invoke_llm(message: str) -> str | None:
 
 
 def _extract_entities(message: str) -> dict[str, str]:
+    """Extracts entities heuristically from the message.
+    
+    Args:
+        message: The customer's message text.
+        
+    Returns:
+        A dictionary containing identified order IDs, canonical product names, and action intents.
+    """
     entities: dict[str, str] = {}
     normalized = message.lower()
 
@@ -123,6 +152,17 @@ def _extract_entities(message: str) -> dict[str, str]:
 
 
 def _heuristic_route(message: str) -> dict[str, Any]:
+    """Fallback mechanism for routing when the LLM is unavailable.
+    
+    Maps common keyword sets directly to expected SQL/RAG intent routes.
+    This is critical for CI/CD environments where hitting an active API endpoint is disabled.
+    
+    Args:
+        message: The customer's message text.
+        
+    Returns:
+        A structured dictionary matching the expected JSON output format.
+    """
     normalized = message.lower()
     entities = _extract_entities(message)
 
@@ -158,6 +198,12 @@ def _heuristic_route(message: str) -> dict[str, Any]:
 
 
 def _parse_llm_payload(payload: str) -> dict[str, Any] | None:
+    """Parses and sanitises the JSON string returned by the LLM.
+    
+    Often the LLM wraps JSON payloads in Markdown code blocks (e.g., ```json ... ```).
+    This method attempts direct loading, then strips markdown, and finally uses regex to
+    snip out the JSON object if prepended text exists.
+    """
     if not payload:
         return None
 
@@ -166,6 +212,7 @@ def _parse_llm_payload(payload: str) -> dict[str, Any] | None:
         stripped = re.sub(r"^```(?:json)?\s*", "", stripped)
         stripped = re.sub(r"\s*```$", "", stripped)
 
+    # Attempt direct JSON parsing first
     try:
         result = json.loads(stripped)
         if isinstance(result, dict):
@@ -173,6 +220,7 @@ def _parse_llm_payload(payload: str) -> dict[str, Any] | None:
     except json.JSONDecodeError:
         pass
 
+    # Attempt regex extraction if there are markdown/text wrappers around the braces
     json_match = re.search(r"\{.*\}", stripped, re.DOTALL)
     if not json_match:
         return None
@@ -185,6 +233,17 @@ def _parse_llm_payload(payload: str) -> dict[str, Any] | None:
 
 
 async def route_message(state: ChatState) -> ChatState:
+    """Core node function to determine the processing route.
+    
+    Executes the LLM to classify the intent and target datastore. Falls back to
+    heuristic routing if the LLM fails to parse or is unconfigured. 
+    
+    Args:
+        state: The LangGraph ChatState.
+        
+    Returns:
+        The updated ChatState with `route`, `intent`, and `entities` populated.
+    """
     message = state.get("sanitized_message") or state.get("raw_message") or ""
     llm_payload = await _invoke_llm(message)
     parsed = _parse_llm_payload(llm_payload or "")
@@ -202,4 +261,3 @@ async def route_message(state: ChatState) -> ChatState:
         "intent": parsed.get("intent", "unknown"),
         "entities": parsed.get("entities", _extract_entities(message)),
     }
-

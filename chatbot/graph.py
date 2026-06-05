@@ -1,3 +1,8 @@
+"""LangGraph pipeline definition.
+
+This module constructs the `StateGraph` that manages the execution flow of the chatbot.
+It defines the nodes (functions that mutate state) and conditional edges (routing logic).
+"""
 from __future__ import annotations
 
 import asyncio
@@ -15,10 +20,30 @@ from chatbot.tools.sql_tool import query_database
 
 
 def build_graph(db_path: str) -> StateGraph:
+    """Constructs and compiles the chatbot LangGraph.
+
+    Flow:
+      sanitizer_node
+          ├─ blocked  → END
+          └─ pass     → auth_guard_node
+                           ├─ unauthenticated → END
+                           └─ authenticated   → judge_node
+                                                   ├─ sql    → sql_node   → output_safety → END
+                                                   ├─ rag    → rag_node   → output_safety → END
+                                                   ├─ both   → both_tools → output_safety → END
+                                                   └─ unknown→ rag_node   → output_safety → END
+
+    Args:
+        db_path: Path to the SQLite fallback database.
+        
+    Returns:
+        A compiled LangGraph StateGraph instance.
+    """
     safety_checker = ContentSafetyChecker()
     policies_dir = str(Path(__file__).resolve().parents[1] / "policies")
 
     async def sanitizer_node(state: ChatState) -> ChatState:
+        """Reads raw_message, applies safety/business rules, sets sanitization_status."""
         raw_message = state.get("raw_message", "")
 
         shield_result = await safety_checker.check_prompt_shield(raw_message)
@@ -55,6 +80,7 @@ def build_graph(db_path: str) -> StateGraph:
         }
 
     async def auth_guard_node(state: ChatState) -> ChatState:
+        """Reads customer_id, verifies DB account status, sets auth_status and customer_context."""
         customer_id = state.get("customer_id")
         if not customer_id:
             return {
@@ -90,17 +116,24 @@ def build_graph(db_path: str) -> StateGraph:
         }
 
     async def judge_node(state: ChatState) -> ChatState:
+        """Invokes LLM router to classify the query. Updates state with route and intent."""
         return await route_message(state)
 
     async def sql_node(state: ChatState) -> ChatState:
+        """Executes the SQL database lookup. Updates state with sql_result."""
         sql_result = await asyncio.to_thread(query_database, state, db_path)
         return {**state, "sql_result": sql_result}
 
     async def rag_node(state: ChatState) -> ChatState:
+        """Executes the vector/keyword policy retrieval. Updates state with rag_chunks."""
         rag_chunks = await asyncio.to_thread(retrieve_policy, state, policies_dir)
         return {**state, "rag_chunks": rag_chunks}
 
     async def both_tools_node(state: ChatState) -> ChatState:
+        """Executes both SQL and RAG queries concurrently to minimise pipeline latency.
+        
+        `asyncio.gather` guarantees they run in parallel. Updates state with both results.
+        """
         sql_result, rag_chunks = await asyncio.gather(
             asyncio.to_thread(query_database, state, db_path),
             asyncio.to_thread(retrieve_policy, state, policies_dir),
@@ -108,6 +141,7 @@ def build_graph(db_path: str) -> StateGraph:
         return {**state, "sql_result": sql_result, "rag_chunks": rag_chunks}
 
     async def output_safety_wrapper(state: ChatState) -> ChatState:
+        """Validates output via Azure Content Safety checks before returning it to the user."""
         return await output_safety_node(state, safety_checker=safety_checker)
 
     graph = StateGraph(ChatState)

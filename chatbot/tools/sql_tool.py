@@ -1,3 +1,10 @@
+"""SQL tool for executing customer-scoped database queries.
+
+Security Model: This module is strictly designed to query live transactional
+data (orders, returns, refunds, profile info). Every single query is mandatorily
+bound to the authenticated `customer_id`. It is structurally impossible for a
+customer to fetch data belonging to another customer through this tool.
+"""
 from __future__ import annotations
 
 import os
@@ -12,20 +19,32 @@ from chatbot.state import ChatState
 
 load_dotenv()
 
+# Configurable reference date to enable deterministic tests without mocking time.
+# Uses 2026-06-01 as defined by the application's seed data logic.
 REFERENCE_DATE = date.fromisoformat(os.getenv("CHATBOT_REFERENCE_DATE", "2026-06-01"))
 
 
 def _empty_result(intent: str, summary: str) -> dict[str, Any]:
+    """Ensures consistent dictionary return shapes even when queries fail or find no data."""
     return {"intent": intent, "rows": [], "count": 0, "query_summary": summary}
 
 
 def _mask_last4(last4: str | None) -> str | None:
+    """Masks credit card numbers to adhere to PCI-DSS compliance standards."""
     if not last4:
         return None
     return f"****{last4}"
 
 
 def _build_delivery_summary(row: dict[str, Any]) -> dict[str, Any]:
+    """Calculates return eligibility math based on the actual delivery date.
+    
+    Computes the exact `return_deadline` by adding the product's `return_window_days`
+    to the order's `actual_delivery_date`.
+    
+    Determines `within_return_window` actively against the configured REFERENCE_DATE.
+    Calculates `days_remaining`, strictly flooring it at 0 to avoid negative days.
+    """
     delivery_date = date.fromisoformat(row["actual_delivery_date"])
     deadline = delivery_date + timedelta(days=int(row["return_window_days"]))
     within_window = REFERENCE_DATE <= deadline
@@ -40,6 +59,22 @@ def _build_delivery_summary(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def query_database(state: ChatState, db_path: str) -> dict[str, Any]:
+    """Executes the appropriate SQL query mapping based on the LLM's classified intent.
+    
+    Supported intents:
+        get_orders: All orders tied to the user.
+        get_order_detail: Granular line-item breakdown for a specific order.
+        check_return_eligibility: Verifies return windows for a specific order or product.
+        check_refund_status: Historical log of refunds.
+        get_account_info: Profile, masked payment methods, and addresses.
+        
+    Args:
+        state: The LangGraph ChatState containing the customer_id, intent, and entities.
+        db_path: Connection string or DB path.
+        
+    Returns:
+        A dictionary containing intent, a list of rows, count, and a summary.
+    """
     customer_id = state.get("customer_id")
     intent = state.get("intent", "unknown")
     entities = state.get("entities", {})
@@ -49,6 +84,7 @@ def query_database(state: ChatState, db_path: str) -> dict[str, Any]:
     connection = connect_database(db_path)
     try:
         if intent == "get_orders":
+            # Intent: get_orders — Retrieves order history including line item breakdown
             rows = fetch_all_dicts(
                 connection,
                 """
@@ -79,6 +115,7 @@ def query_database(state: ChatState, db_path: str) -> dict[str, Any]:
             }
 
         if intent == "get_order_detail":
+            # Intent: get_order_detail — Retrieves granular status and tracking for a specific order
             order_id = entities.get("order_id")
             if not order_id:
                 return _empty_result(intent, "No order_id was provided.")
@@ -117,6 +154,7 @@ def query_database(state: ChatState, db_path: str) -> dict[str, Any]:
             }
 
         if intent == "check_return_eligibility":
+            # Intent: check_return_eligibility — Combines order dates with return policy constraints
             base_query = """
                 SELECT
                     o.order_id,
@@ -163,6 +201,7 @@ def query_database(state: ChatState, db_path: str) -> dict[str, Any]:
             }
 
         if intent == "check_refund_status":
+            # Intent: check_refund_status — Retrieves refund transaction history
             query = """
                 SELECT
                     rt.refund_id,
@@ -191,6 +230,7 @@ def query_database(state: ChatState, db_path: str) -> dict[str, Any]:
             }
 
         if intent == "get_account_info":
+            # Intent: get_account_info — Returns user profile, addresses, and masked payments
             profile = fetch_one_dict(
                 connection,
                 """
@@ -236,5 +276,5 @@ def query_database(state: ChatState, db_path: str) -> dict[str, Any]:
 
         return _empty_result(intent, f"No SQL handler is defined for intent {intent}.")
     finally:
+        # Ensures the database connection is closed safely even if a runtime exception or malformed SQL query occurs.
         close_database(connection)
-

@@ -1,3 +1,8 @@
+"""Customer authentication and database connection module.
+
+This module handles both the database connection layer (supporting SQLite for local dev
+and Azure SQL for production) and verifying customer identity/loading session contexts.
+"""
 from __future__ import annotations
 
 import hashlib
@@ -18,6 +23,11 @@ load_dotenv()
 
 
 def _use_azure_sql() -> bool:
+    """Determines whether to connect to Azure SQL or local SQLite.
+    
+    Checks environment variables to decide which database connection engine
+    should be utilised. Returns True if Azure connection details are present.
+    """
     return bool(
         os.getenv("AZURE_SQL_CONNECTION_STRING")
         or (
@@ -30,6 +40,15 @@ def _use_azure_sql() -> bool:
 
 
 def connect_database(db_path: str) -> sqlite3.Connection | Any:
+    """Establishes a connection to the correct underlying database.
+    
+    Supports a dual-mode pattern: connects to Azure SQL via pyodbc if configured,
+    otherwise falls back to local SQLite using the provided path. 
+    Configures `sqlite3.Row` for SQLite to allow dictionary-like row access.
+    
+    Args:
+        db_path: The local path to the SQLite DB file.
+    """
     if _use_azure_sql():  # pragma: no cover - Azure SQL path not exercised in local tests
         if pyodbc is None:
             raise RuntimeError("pyodbc is required for Azure SQL connections but is not installed.")
@@ -53,6 +72,11 @@ def connect_database(db_path: str) -> sqlite3.Connection | Any:
 
 
 def fetch_all_dicts(connection: sqlite3.Connection | Any, query: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+    """Helper to fetch and normalise rows into plain Python dictionaries.
+    
+    Ensures that regardless of whether the connection is `sqlite3` or `pyodbc`,
+    the result is always a list of standard dictionaries.
+    """
     cursor = connection.cursor()
     cursor.execute(query, params)
     rows = cursor.fetchall()
@@ -64,32 +88,56 @@ def fetch_all_dicts(connection: sqlite3.Connection | Any, query: str, params: tu
 
 
 def fetch_one_dict(connection: sqlite3.Connection | Any, query: str, params: tuple[Any, ...] = ()) -> dict[str, Any] | None:
+    """Helper to fetch a single row and normalise it to a dictionary."""
     rows = fetch_all_dicts(connection, query, params)
     return rows[0] if rows else None
 
 
 def close_database(connection: sqlite3.Connection | Any) -> None:
+    """Closes the database connection."""
     connection.close()
 
 
 def verify_password(password: str, stored_hash: str) -> bool:
+    """Verifies a plain-text password against a stored hash.
+    
+    Args:
+        password: The plain-text password provided by the user.
+        stored_hash: The stored hash (supports pbkdf2 format from seed data).
+        
+    Returns:
+        True if the password matches, False otherwise.
+    """
     if not stored_hash:
         return False
 
     if stored_hash.startswith("pbkdf2$sha256$"):
         try:
+            # Format definition: pbkdf2$hash_algorithm$iterations$salt$digest
             _, algorithm, iterations_raw, salt, digest = stored_hash.split("$", 4)
         except ValueError:
             return False
         if algorithm != "sha256":
             return False
         computed = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), int(iterations_raw)).hex()
+        # Use hmac.compare_digest instead of '==' to prevent timing attacks
         return hmac.compare_digest(computed[: len(digest)], digest)
 
+    # Fallback to direct string digest comparison for simple unhashed seed data (if any)
     return hmac.compare_digest(password, stored_hash)
 
 
 def load_customer_context(customer_id: str, db_path: str) -> dict[str, Any]:
+    """Queries the database to load the customer's contextual information.
+    
+    Args:
+        customer_id: The ID of the authenticated user.
+        db_path: The local fallback path for the database.
+        
+    Returns:
+        A dictionary containing the customer's profile info (first_name, email,
+        loyalty_tier, total_orders) or an error dictionary if missing/suspended.
+    """
     connection = connect_database(db_path)
     try:
         customer = fetch_one_dict(
@@ -112,6 +160,19 @@ def load_customer_context(customer_id: str, db_path: str) -> dict[str, Any]:
 
 
 def authenticate_customer(email: str, password: str, db_path: str) -> dict[str, Any]:
+    """Authenticates a customer session given an email and password.
+    
+    Queries the database case-insensitively for the email. Verifies the retrieved
+    password hash. Used primarily at session initialisation.
+    
+    Args:
+        email: The customer's email address.
+        password: The plain-text password.
+        db_path: The local fallback path for the database.
+        
+    Returns:
+        A dict containing 'status' ("ok" or "failed"), 'customer_id', and a failure reason.
+    """
     connection = connect_database(db_path)
     try:
         customer = fetch_one_dict(
