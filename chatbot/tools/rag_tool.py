@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 import re
 from pathlib import Path
@@ -19,8 +20,15 @@ except ImportError:  # pragma: no cover - optional dependency
     SearchClient = None  # type: ignore[assignment]
     VectorizedQuery = None  # type: ignore[assignment]
 
+try:  # pragma: no cover - Cohere path is optional in local tests
+    import cohere
+except ImportError:  # pragma: no cover - optional dependency
+    cohere = None  # type: ignore[assignment]
+
 
 load_dotenv()
+
+LOGGER = logging.getLogger(__name__)
 
 STOPWORDS = {
     "a",
@@ -52,9 +60,31 @@ def _policies_root(policies_dir: str | None = None) -> Path:
     return Path(policies_dir) if policies_dir else _project_root() / "policies"
 
 
+def _build_embeddings_client() -> AzureOpenAIEmbeddings:
+    return AzureOpenAIEmbeddings(
+        azure_endpoint=os.environ["AZURE_OPENAI_ENDPOINT"],
+        api_key=os.environ["AZURE_OPENAI_API_KEY"],
+        api_version=os.getenv("AZURE_OPENAI_API_VERSION", "2024-05-01-preview"),
+        azure_deployment=os.environ["AZURE_OPENAI_EMBEDDING_DEPLOYMENT"],
+    )
+
+
+def _build_search_client() -> SearchClient:
+    if SearchClient is None or AzureKeyCredential is None:  # pragma: no cover - import guard
+        raise RuntimeError("azure-search-documents is not installed.")
+    return SearchClient(
+        endpoint=os.environ["AZURE_SEARCH_ENDPOINT"],
+        index_name=os.getenv("AZURE_SEARCH_INDEX_NAME", "atoz-policies"),
+        credential=AzureKeyCredential(os.environ["AZURE_SEARCH_API_KEY"]),
+    )
+
+
 def _should_use_azure_search() -> bool:
     return bool(
-        os.getenv("AZURE_SEARCH_ENDPOINT")
+        os.getenv("AZURE_OPENAI_ENDPOINT")
+        and os.getenv("AZURE_OPENAI_API_KEY")
+        and os.getenv("AZURE_OPENAI_EMBEDDING_DEPLOYMENT")
+        and os.getenv("AZURE_SEARCH_ENDPOINT")
         and os.getenv("AZURE_SEARCH_API_KEY")
         and os.getenv("AZURE_SEARCH_INDEX_NAME")
         and SearchClient is not None
@@ -144,46 +174,90 @@ def _local_keyword_search(query: str, entities: dict[str, Any], policies_dir: st
     return chunks[:5]
 
 
-def _azure_vector_search(query: str) -> list[dict[str, Any]]:  # pragma: no cover - Azure path is optional in local tests
-    endpoint = os.environ["AZURE_SEARCH_ENDPOINT"]
-    api_key = os.environ["AZURE_SEARCH_API_KEY"]
-    index_name = os.getenv("AZURE_SEARCH_INDEX_NAME", "shopsmart-policies")
+def _azure_hybrid_search(
+    query: str,
+    embeddings_client: AzureOpenAIEmbeddings,
+    search_client: SearchClient,
+    top_k: int = 10,
+) -> list[dict[str, Any]]:
+    if VectorizedQuery is None:  # pragma: no cover - import guard
+        raise RuntimeError("VectorizedQuery is unavailable because azure-search-documents is not installed.")
 
-    embeddings = AzureOpenAIEmbeddings(
-        azure_endpoint=os.environ["AZURE_OPENAI_ENDPOINT"],
-        api_key=os.environ["AZURE_OPENAI_API_KEY"],
-        api_version=os.getenv("AZURE_OPENAI_API_VERSION", "2024-05-01-preview"),
-        azure_deployment=os.environ["AZURE_OPENAI_EMBEDDING_DEPLOYMENT"],
-    )
-    query_vector = embeddings.embed_query(query)
-
-    vector_query = VectorizedQuery(
-        vector=query_vector,
-        k_nearest_neighbors=int(os.getenv("RAG_TOP_K", "5")),
-        fields="content_vector",
-        kind="vector",
-        exhaustive=True,
-    )
-
-    client = SearchClient(endpoint=endpoint, index_name=index_name, credential=AzureKeyCredential(api_key))
-    results = client.search(
+    query_vector = embeddings_client.embed_query(query)
+    results = search_client.search(
         search_text=query,
-        vector_queries=[vector_query],
+        vector_queries=[
+            VectorizedQuery(
+                vector=query_vector,
+                k_nearest_neighbors=top_k,
+                fields="content_vector",
+                kind="vector",
+                exhaustive=True,
+            )
+        ],
         select=["source_file", "section", "text"],
-        top=int(os.getenv("RAG_TOP_K", "5")),
+        top=top_k,
     )
+    return [
+        {
+            "source_file": result["source_file"],
+            "section": result["section"],
+            "text": result["text"],
+            "score": float(result.get("@search.score", 0.0)),
+        }
+        for result in results
+    ]
 
-    chunks: list[dict[str, Any]] = []
-    for result in results:
-        chunks.append(
+
+def _normalize_cohere_base_url(endpoint: str) -> str:
+    normalized = endpoint.rstrip("/")
+    normalized = re.sub(r"/v1/rerank/?$", "", normalized)
+    normalized = re.sub(r"/rerank/?$", "", normalized)
+    normalized = re.sub(r"/v1/?$", "", normalized)
+    return normalized
+
+
+def _cohere_rerank(
+    query: str,
+    candidates: list[dict[str, Any]],
+    top_k: int = 5,
+) -> list[dict[str, Any]]:
+    if not candidates:
+        return candidates
+
+    endpoint = os.getenv("COHERE_RERANK_ENDPOINT")
+    api_key = os.getenv("COHERE_RERANK_API_KEY")
+    model = os.getenv("COHERE_RERANK_MODEL", "Cohere-rerank-v4.0-pro")
+
+    if not endpoint or not api_key or cohere is None:
+        return sorted(candidates, key=lambda candidate: candidate["score"], reverse=True)[:top_k]
+
+    base_url = _normalize_cohere_base_url(endpoint)
+    client = cohere.Client(api_key=api_key, base_url=base_url)
+    documents = [f"{candidate['section']}: {candidate['text']}" for candidate in candidates]
+
+    try:
+        response = client.rerank(
+            model=model,
+            query=query,
+            documents=documents,
+            top_n=top_k,
+        )
+    except Exception as exc:  # pragma: no cover - networked path not exercised in local tests
+        LOGGER.warning("Cohere rerank failed, using original hybrid scores: %s", exc)
+        return sorted(candidates, key=lambda candidate: candidate["score"], reverse=True)[:top_k]
+
+    reranked: list[dict[str, Any]] = []
+    for result in response.results:
+        chunk = candidates[result.index]
+        reranked.append(
             {
-                "source_file": result.get("source_file", ""),
-                "section": result.get("section", ""),
-                "text": result.get("text", ""),
-                "score": float(result.get("@search.score", 0.0)),
+                **chunk,
+                "score": float(result.relevance_score),
+                "rerank_position": result.index,
             }
         )
-    return chunks
+    return reranked
 
 
 def retrieve_policy(state: ChatState, policies_dir: str | None = None) -> list[dict[str, Any]]:
@@ -192,9 +266,11 @@ def retrieve_policy(state: ChatState, policies_dir: str | None = None) -> list[d
 
     if _should_use_azure_search():
         try:
-            return _azure_vector_search(query)
-        except Exception:
-            pass
+            embeddings_client = _build_embeddings_client()
+            search_client = _build_search_client()
+            candidates = _azure_hybrid_search(query, embeddings_client, search_client, top_k=10)
+            return _cohere_rerank(query, candidates, top_k=5)
+        except Exception as exc:
+            LOGGER.warning("Azure RAG pipeline failed, using local fallback: %s", exc)
 
     return _local_keyword_search(query, entities, policies_dir=policies_dir)
-

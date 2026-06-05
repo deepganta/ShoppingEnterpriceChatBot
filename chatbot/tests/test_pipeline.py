@@ -9,6 +9,7 @@ import pytest
 
 from chatbot import judge
 from chatbot.graph import build_graph
+from chatbot.tools.rag_tool import _cohere_rerank, _should_use_azure_search
 from chatbot.tools.sql_tool import query_database
 
 
@@ -136,3 +137,22 @@ async def test_return_eligibility_check(graph, monkeypatch: pytest.MonkeyPatch) 
     assert state["sql_result"]["rows"][0]["actual_delivery_date"] == "2026-05-24"
     assert state["sql_result"]["rows"][0]["within_return_window"] is True
     assert any(chunk["source_file"].endswith("product_02_techbook_pro15.md") for chunk in state["rag_chunks"])
+
+
+def test_azure_search_skipped_without_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("AZURE_SEARCH_ENDPOINT", raising=False)
+    monkeypatch.delenv("AZURE_SEARCH_API_KEY", raising=False)
+    monkeypatch.delenv("AZURE_SEARCH_INDEX_NAME", raising=False)
+    assert _should_use_azure_search() is False
+
+
+def test_rerank_fallback_without_cohere_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("COHERE_RERANK_ENDPOINT", raising=False)
+    monkeypatch.delenv("COHERE_RERANK_API_KEY", raising=False)
+    candidates = [
+        {"source_file": "a.md", "section": "S1", "text": "text1", "score": 0.5},
+        {"source_file": "b.md", "section": "S2", "text": "text2", "score": 0.9},
+    ]
+    result = _cohere_rerank("return policy", candidates, top_k=1)
+    assert len(result) == 1
+    assert result[0]["section"] == "S2"
