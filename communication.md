@@ -1621,6 +1621,10 @@ Result: `ImportError` on `_cohere_rerank` — **10 tests failed to collect**.
 - Do NOT delete or modify any line of logic
 - Run `pytest chatbot/tests/test_pipeline.py -v` — must show 10/10 before reporting done
 - Commit to `dev-2` branch and report commit hash here
+
+**Manager resolution (2026-06-05):** Manager documented `rag_tool.py` directly to unblock progress. Full Google-style docstrings added to all 14 functions covering: pipeline architecture, Stage 1 hybrid search mechanics, RRF explanation, Stage 2 cross-encoder rationale, Cohere URL normalisation, fallback behaviour, and security model. `pytest` confirms 10/10 pass. **TASK-006 is now fully complete.**
+
+**[MERGED → main]** — All 9 Python files documented and merged.
 **Files modified:**
 - `chatbot/state.py`
 - `chatbot/safety.py`

@@ -352,26 +352,31 @@ The database has **22 tables** organized into 5 domains:
 
 ## 9. Build Progress
 
-| Component | Status | Branch | Notes |
-|-----------|--------|--------|-------|
-| `communication.md` — team hub | ✅ Complete | `main` | Live and in use |
-| `requirements.txt` — Python dependencies | ✅ Complete | `main` | All Azure + LangGraph packages |
-| `.env.example` — config template | ✅ Complete | `main` | Azure credentials template |
-| `PROJECT_OVERVIEW.md` — this file | ✅ Complete | `main` | Living reference |
-| `database/schema.sql` — 22 tables | ✅ Verified & Merged | `main` (from `dev-1`) | FK check clean |
-| `database/seed_data.sql` — seed data | ✅ Verified & Merged | `main` (from `dev-1`) | All 22 tables seeded |
-| `database/setup_db.py` — setup script | ✅ Verified & Merged | `main` (from `dev-1`) | Run to recreate `ecommerce.db` |
-| `policies/platform_policy.md` | ⚠️ Pending Review | `main` (untracked origin) | Needs rebrand + formal review |
-| `policies/products/` — 10 product files | ⚠️ Pending Review | `main` (untracked origin) | Needs rebrand + formal review |
-| `policies/policy_index.md` | ⚠️ Pending Review | `main` (untracked origin) | Needs rebrand + formal review |
-| `policies/company/` — 8 company policy docs | 🔲 TASK-003 Assigned | `dev-2` | A to Z Shopping Services legal docs |
-| LangGraph agent graph | 🔲 Not started | — | Next phase — TASK-004 |
-| Azure SQL query tool | 🔲 Not started | — | Next phase — TASK-004 |
-| Azure AI Search RAG tool | 🔲 Not started | — | Next phase — TASK-005 |
-| FastAPI chatbot endpoint | 🔲 Not started | — | Next phase — TASK-006 |
-| Policy document embedding pipeline | 🔲 Not started | — | Index all policy docs into Azure AI Search |
-| Customer login / session context | 🔲 Not started | — | Next phase |
-| End-to-end conversation testing | 🔲 Not started | — | Final phase |
+| Component | Status | Notes |
+|-----------|--------|-------|
+| `communication.md` — team hub | ✅ Live | Single source of truth for all tasks |
+| `requirements.txt` | ✅ Complete | Azure, LangChain, LangGraph, Cohere, sentence-transformers |
+| `.env.example` | ✅ Complete | All Azure credential placeholders |
+| `PROJECT_OVERVIEW.md` | ✅ Complete | This file — updated continuously |
+| `database/schema.sql` — 22 tables | ✅ Verified & Merged | FK check clean, all indexes present |
+| `database/seed_data.sql` | ✅ Verified & Merged | 5 customers, 10 products, 10 orders, returns, refunds |
+| `database/setup_db.py` | ✅ Verified & Merged | Run once to recreate `ecommerce.db` |
+| `policies/` — 20 markdown files | ✅ On main | Platform policy, 10 product policies, 8 company legal docs, index |
+| `chatbot/state.py` | ✅ Documented | ChatState TypedDict with field-level annotations |
+| `chatbot/safety.py` | ✅ Documented | Azure Content Safety: Prompt Shield + Text Analysis + output check |
+| `chatbot/sanitizer.py` | ✅ Documented | Regex-based cross-user probe and injection detection |
+| `chatbot/auth.py` | ✅ Documented | Customer auth, dual-mode DB (SQLite/Azure SQL) |
+| `chatbot/judge.py` | ✅ Documented | LLM-as-judge router with heuristic fallback |
+| `chatbot/graph.py` | ✅ Documented | LangGraph StateGraph with flow diagram |
+| `chatbot/tools/sql_tool.py` | ✅ Documented | 5 customer-scoped SQL intents, return eligibility math |
+| `chatbot/tools/rag_tool.py` | ✅ Documented | 3-stage pipeline: hybrid search → Cohere rerank → top 5 |
+| `chatbot/indexer.py` | ✅ Complete | One-time script to embed + upload policy docs to Azure AI Search |
+| **All 10 pipeline tests** | ✅ **10/10 passing** | Safety, auth, routing, SQL, RAG, return eligibility |
+| FastAPI chatbot endpoint | 🔲 Next — TASK-007 | REST API layer + response generator (GPT-4.1) |
+| Customer login flow (API) | 🔲 TASK-007 | `POST /login` endpoint |
+| End-to-end conversation testing | 🔲 TASK-008 | Simulate full chat sessions |
+| Azure SQL migration | 🔲 Future | Switch from SQLite to Azure SQL in production |
+| Azure Container Apps deployment | 🔲 Future | Containerise and deploy |
 
 ---
 
