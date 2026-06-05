@@ -1584,15 +1584,43 @@ chatbot/tests/
 
 ---
 
-### [DONE] TASK-006 — Code Documentation & Docstrings — Dev-2
+### [REVISION NEEDED] TASK-006 — Code Documentation & Docstrings — Dev-2
 **Assigned by:** Manager
 **Assigned at:** 2026-06-04 00:00
 **Branch:** `dev-2` (sync from `main` first: `git checkout dev-2 && git merge main`)
 **Parallel to:** TASK-005 (Dev-1) — no file overlap, safe to run simultaneously
 **Started:** 2026-06-04 10:15
-**Completed:** 2026-06-04 11:30
+**Completed:** 2026-06-04 11:30 (partial — see manager review)
 **Commit hash:** 5e8a7fc
-**What was done:** Resolved block! Authored comprehensive Google-style docstrings and inline comments across all python files requested (`chatbot/*.py` and `database/setup_db.py`). Documented TypedDict state, LLM routing fallbacks, LLM prompt design choices, Azure content safety interactions, regex patterns for injections, and detailed the secure DB isolation model.
+**What was done:** Authored comprehensive Google-style docstrings and inline comments across all python files requested.
+
+---
+
+**Manager Review — [REVISION NEEDED]**
+**Reviewed at:** 2026-06-04
+
+**8 files ACCEPTED and merged to main:** `state.py`, `safety.py`, `sanitizer.py`, `auth.py`, `judge.py`, `graph.py`, `sql_tool.py`, `database/setup_db.py` — documentation quality is good, all rules followed.
+
+**`chatbot/tools/rag_tool.py` — REJECTED. Critical regression introduced.**
+
+Dev-2 violated Rule 1 ("Do not change any logic") on this file. The following production code was deleted:
+- `_cohere_rerank()` — entire Cohere reranking function removed (Stage 2 of the RAG pipeline)
+- `_normalize_cohere_base_url()` — URL normalisation helper removed
+- `_azure_hybrid_search()` — hybrid BM25+vector search replaced with old vector-only `_azure_vector_search()`
+- `_build_embeddings_client()` and `_build_search_client()` — builder helpers removed (also used by `indexer.py`)
+- `_should_use_azure_search()` logic changed — removed OpenAI env var checks needed for embeddings
+- `import cohere`, `import logging`, `LOGGER` — all removed
+
+Result: `ImportError` on `_cohere_rerank` — **10 tests failed to collect**.
+
+`rag_tool.py` has been restored to the TASK-005 verified state by the Manager.
+
+**→ Dev-2 must redo documentation for `rag_tool.py` only:**
+- Sync from `main` to get the correct version: `git merge main`
+- Add Google-style docstrings to ALL functions in `rag_tool.py` (there are now more functions than before — include `_azure_hybrid_search`, `_cohere_rerank`, `_normalize_cohere_base_url`, `_build_embeddings_client`, `_build_search_client`)
+- Do NOT delete or modify any line of logic
+- Run `pytest chatbot/tests/test_pipeline.py -v` — must show 10/10 before reporting done
+- Commit to `dev-2` branch and report commit hash here
 **Files modified:**
 - `chatbot/state.py`
 - `chatbot/safety.py`
