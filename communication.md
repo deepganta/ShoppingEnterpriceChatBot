@@ -1279,21 +1279,47 @@ sanitizer_node (safety.py + sanitizer.py)
 
 ---
 
-### [ASSIGNED] TASK-005 — Azure AI Search Indexer (Real RAG Pipeline) — Dev-1
+### [ASSIGNED] TASK-005 — Three-Stage RAG Pipeline (Hybrid Retrieval + Cohere Reranking) — Dev-1
 **Assigned by:** Manager
 **Assigned at:** 2026-06-04 00:00
 **Branch:** `dev-1` (sync from `main` first: `git checkout dev-1 && git merge main`)
-**Depends on:** TASK-004 (pipeline — merged ✅), Azure AI Search credentials in `.env` ✅
+**Depends on:** TASK-004 (merged ✅), all Azure credentials in `.env` ✅
+**New credentials available:** `COHERE_RERANK_ENDPOINT`, `COHERE_RERANK_API_KEY`, `COHERE_RERANK_MODEL`
 
 ---
 
-#### Context & Why This Matters
+#### Architecture Overview
 
-Right now the RAG tool runs a local keyword search — it counts word matches, not meaning. A query like *"when can I send the chair back?"* may miss the return policy because it doesn't contain exact matching words.
+```
+Customer query
+      │
+      ▼
+STAGE 1A: BM25 Keyword Search (Azure AI Search)
+  → top 10 by exact/partial word match
 
-Real RAG fixes this. Every policy section gets converted into a **vector** (3072 numbers capturing its meaning). At query time the customer's question is also vectorized, and Azure AI Search finds the closest sections by meaning — regardless of exact wording.
+STAGE 1B: Dense Vector Search (Azure AI Search)
+  → embed query with text-embedding-3-large → top 10 by semantic similarity
 
-This task builds the **indexer**: reads all 20 policy files, generates embeddings, creates the Azure AI Search index, and uploads every chunk. The `rag_tool.py` already has the Azure path wired — it switches automatically when `AZURE_SEARCH_ENDPOINT` is set.
+STAGE 1C: RRF Merge (built into Azure AI Search)
+  → Reciprocal Rank Fusion: score = Σ 1/(60 + rank)
+  → combined top 10 candidates from both lists
+
+      │ 10 candidates
+      ▼
+STAGE 2: Cohere Rerank v4.0-pro (Azure AI Foundry, serverless)
+  → sends query + all 10 chunks in ONE API call
+  → Cohere reads query + each document TOGETHER (cross-encoder style)
+  → returns relevance scores → top 5 final results
+  → cost: $2.00 per 1,000 queries (~$0.002 per chat message)
+
+      │ 5 precisely ranked chunks
+      ▼
+GPT-4.1 response generator (TASK-006)
+```
+
+**Why Cohere over Azure Semantic Ranker:** Semantic Ranker requires Basic tier ($0.10/hr fixed = ~$73/month). Cohere is pure pay-per-use — $0.002 per query at our volume.
+
+**Why Cohere over local HuggingFace cross-encoder:** No model download, higher quality on business/policy documents (v4.0 outperforms MiniLM-L-12-v2 on enterprise corpora), actively maintained.
 
 ---
 
@@ -1302,9 +1328,9 @@ This task builds the **indexer**: reads all 20 policy files, generates embedding
 ```
 policies/platform_policy.md
 policies/policy_index.md
-policies/products/  (10 product files + 8 company policy files)
+policies/products/  ← 10 product files + 8 company policy files
 ```
-Estimated chunks after splitting by `##` sections: **~140–160 chunks**
+Estimated chunks after `##` section splitting: **~140–160 chunks**
 
 ---
 
@@ -1313,54 +1339,177 @@ Estimated chunks after splitting by `##` sections: **~140–160 chunks**
 Run with: `python chatbot/indexer.py`
 
 **Step 1 — Validate env vars**
-Check all required vars are present: `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_EMBEDDING_DEPLOYMENT`, `AZURE_SEARCH_ENDPOINT`, `AZURE_SEARCH_API_KEY`, `AZURE_SEARCH_INDEX_NAME`. Exit with clear error if any missing.
+Required: `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_EMBEDDING_DEPLOYMENT`, `AZURE_SEARCH_ENDPOINT`, `AZURE_SEARCH_API_KEY`, `AZURE_SEARCH_INDEX_NAME`. Exit with a clear error message if any are missing.
 
 **Step 2 — Create Azure AI Search index**
-Index name from `AZURE_SEARCH_INDEX_NAME`. Schema:
-- `id` (String, key)
-- `source_file` (String, filterable)
-- `section` (String, filterable)
-- `text` (String, searchable)
-- `content_vector` (Collection(Single), searchable, dimensions=3072, profile="default-profile")
+Index name from `AZURE_SEARCH_INDEX_NAME` env var. Schema:
+- `id` — String, key
+- `source_file` — String, filterable
+- `section` — String, filterable
+- `text` — String, searchable
+- `content_vector` — Collection(Single), searchable, dimensions=3072, vector search profile `"default-profile"`
 
-Vector search config: HNSW algorithm. If index already exists, delete and recreate (clean reindex).
+Vector search config: HNSW algorithm. If index already exists, delete and recreate it (clean reindex). Print confirmation when created.
 
 **Step 3 — Chunk all policy documents**
 Import `_split_sections` from `chatbot.tools.rag_tool` — do not duplicate it. Walk all `.md` files in `policies/` recursively. Build chunk dicts:
 ```python
-{"id": "<filename>_<index>", "source_file": "policies/...", "section": "...", "text": "..."}
+{
+    "id": "<sanitized_filename>_<section_index>",
+    "source_file": "policies/products/product_02_techbook_pro15.md",
+    "section": "Return Eligibility",
+    "text": "Return Window: 30 days from delivery..."
+}
 ```
-Embed text = `f"{section}: {text}"`
+Embed text = `f"{section}: {text}"` (section title + body combined for richer embedding)
 
 **Step 4 — Generate embeddings in batches**
-Use `AzureOpenAIEmbeddings` from `langchain-openai`. Batch size: **16 chunks**. Sleep 0.5s between batches to respect rate limits. Print progress per batch.
+Use `AzureOpenAIEmbeddings` from `langchain-openai`. Batch size: **16 chunks**. Sleep 0.5s between batches (rate limit safety). Print per-batch progress:
+`"Embedding batch 2/9 (16 chunks)..."`
 
 **Step 5 — Upload to Azure AI Search**
-Use `SearchClient.upload_documents()`. Batch size: 50. Print progress. Final confirmation line:
-`"✓ Indexed <N> chunks from 20 files into '<index_name>'"`
+Use `SearchClient.upload_documents()`. Batch size 50. Print progress. Final confirmation:
+`"✓ Indexed 141 chunks from 20 files into 'atoz-policies'"`
 
 **Step 6 — Smoke test**
-After indexing, run a test search for `"return policy"`, print top 3 results (source_file + section + score). Warn if empty.
+After indexing, run a hybrid search for `"return policy"`. Print top 3 results (source_file + section + score). Print warning if no results returned.
 
 ---
 
 #### Deliverable 2 — Update `chatbot/tools/rag_tool.py`
 
-Switch `_azure_vector_search()` to **hybrid search** (keyword + vector):
-```python
-results = client.search(
-    search_text=query,            # keyword component
-    vector_queries=[vector_query], # vector component
-    select=["source_file", "section", "text"],
-    top=int(os.getenv("RAG_TOP_K", "5")),
-)
-```
-Hybrid search merges both result sets via Reciprocal Rank Fusion — more accurate than vector-only.
+Replace `_azure_vector_search()` and `retrieve_policy()` with a full three-stage pipeline.
 
 ---
 
-#### Deliverable 3 — Add 1 test to `chatbot/tests/test_pipeline.py`
+**Stage 1: Hybrid search — `_azure_hybrid_search(query, embeddings_client, search_client, top_k=10)`**
 
+```python
+def _azure_hybrid_search(
+    query: str,
+    embeddings_client: AzureOpenAIEmbeddings,
+    search_client: SearchClient,
+    top_k: int = 10,
+) -> list[dict[str, Any]]:
+    # Embed the query for vector component
+    query_vector = embeddings_client.embed_query(query)
+
+    # Hybrid search: BM25 (search_text) + vector (vector_queries) → Azure merges via RRF
+    results = search_client.search(
+        search_text=query,
+        vector_queries=[VectorizedQuery(
+            vector=query_vector,
+            k_nearest_neighbors=top_k,
+            fields="content_vector",
+            kind="vector",
+            exhaustive=True,
+        )],
+        select=["source_file", "section", "text"],
+        top=top_k,
+    )
+    return [
+        {
+            "source_file": r["source_file"],
+            "section": r["section"],
+            "text": r["text"],
+            "score": float(r["@search.score"]),
+        }
+        for r in results
+    ]
+```
+
+---
+
+**Stage 2: Cohere reranking — `_cohere_rerank(query, candidates, top_k=5)`**
+
+```python
+import cohere
+
+def _cohere_rerank(
+    query: str,
+    candidates: list[dict[str, Any]],
+    top_k: int = 5,
+) -> list[dict[str, Any]]:
+    if not candidates:
+        return candidates
+
+    endpoint = os.getenv("COHERE_RERANK_ENDPOINT")
+    api_key = os.getenv("COHERE_RERANK_API_KEY")
+    model = os.getenv("COHERE_RERANK_MODEL", "Cohere-rerank-v4.0-pro")
+
+    if not endpoint or not api_key:
+        # Fallback: return candidates sorted by original hybrid score
+        return sorted(candidates, key=lambda c: c["score"], reverse=True)[:top_k]
+
+    # Azure AI Foundry endpoint requires base_url without the /v1/rerank suffix
+    co = cohere.Client(api_key=api_key, base_url=endpoint.rstrip("/rerank").rstrip("/v1"))
+
+    documents = [f"{c['section']}: {c['text']}" for c in candidates]
+
+    response = co.rerank(
+        model=model,
+        query=query,
+        documents=documents,
+        top_n=top_k,
+    )
+
+    reranked = []
+    for result in response.results:
+        chunk = candidates[result.index]
+        reranked.append({
+            **chunk,
+            "score": float(result.relevance_score),
+            "rerank_position": result.index,
+        })
+    return reranked
+```
+
+---
+
+**Updated `retrieve_policy()`**
+
+```python
+def retrieve_policy(state: ChatState, policies_dir: str | None = None) -> list[dict[str, Any]]:
+    query = state.get("sanitized_message") or state.get("raw_message") or ""
+    entities = state.get("entities", {})
+
+    if _should_use_azure_search():
+        try:
+            embeddings_client = _build_embeddings_client()
+            search_client = _build_search_client()
+            candidates = _azure_hybrid_search(query, embeddings_client, search_client, top_k=10)
+            return _cohere_rerank(query, candidates, top_k=5)
+        except Exception as exc:
+            LOGGER.warning("Azure RAG pipeline failed, using local fallback: %s", exc)
+
+    return _local_keyword_search(query, entities, policies_dir=policies_dir)
+```
+
+Add helper builders:
+```python
+def _build_embeddings_client() -> AzureOpenAIEmbeddings:
+    return AzureOpenAIEmbeddings(
+        azure_endpoint=os.environ["AZURE_OPENAI_ENDPOINT"],
+        api_key=os.environ["AZURE_OPENAI_API_KEY"],
+        api_version=os.getenv("AZURE_OPENAI_API_VERSION", "2024-05-01-preview"),
+        azure_deployment=os.environ["AZURE_OPENAI_EMBEDDING_DEPLOYMENT"],
+    )
+
+def _build_search_client() -> SearchClient:
+    return SearchClient(
+        endpoint=os.environ["AZURE_SEARCH_ENDPOINT"],
+        index_name=os.getenv("AZURE_SEARCH_INDEX_NAME", "atoz-policies"),
+        credential=AzureKeyCredential(os.environ["AZURE_SEARCH_API_KEY"]),
+    )
+```
+
+**Note on Cohere Azure endpoint:** Azure AI Foundry endpoints for Cohere use a different base URL format than cohere.ai. The `COHERE_RERANK_ENDPOINT` from Azure will look like `https://your-deployment.region.inference.ai.azure.com/v1/rerank`. Strip the `/v1/rerank` suffix when passing to `cohere.Client(base_url=...)` — the SDK appends its own path. Test this carefully and adjust if the SDK version handles it differently.
+
+---
+
+#### Deliverable 3 — Add 2 tests to `chatbot/tests/test_pipeline.py`
+
+**Test 1 — Credential fallback (no Azure Search):**
 ```python
 def test_azure_search_skipped_without_credentials(monkeypatch):
     monkeypatch.delenv("AZURE_SEARCH_ENDPOINT", raising=False)
@@ -1369,13 +1518,43 @@ def test_azure_search_skipped_without_credentials(monkeypatch):
     assert _should_use_azure_search() is False
 ```
 
+**Test 2 — Cohere rerank fallback (no Cohere credentials):**
+```python
+def test_rerank_fallback_without_cohere_credentials(monkeypatch):
+    monkeypatch.delenv("COHERE_RERANK_ENDPOINT", raising=False)
+    monkeypatch.delenv("COHERE_RERANK_API_KEY", raising=False)
+    from chatbot.tools.rag_tool import _cohere_rerank
+    candidates = [
+        {"source_file": "a.md", "section": "S1", "text": "text1", "score": 0.5},
+        {"source_file": "b.md", "section": "S2", "text": "text2", "score": 0.9},
+    ]
+    result = _cohere_rerank("return policy", candidates, top_k=1)
+    assert len(result) == 1
+    assert result[0]["section"] == "S2"  # highest original score returned
+```
+
+---
+
+#### File Structure After This Task
+
+```
+chatbot/
+├── indexer.py          ← NEW: one-time script to build Azure AI Search index
+└── tools/
+    └── rag_tool.py     ← UPDATED: hybrid search (Stage 1) + Cohere rerank (Stage 2)
+chatbot/tests/
+└── test_pipeline.py    ← UPDATED: +2 tests (search fallback + rerank fallback)
+```
+
 ---
 
 #### Done Criteria for TASK-005
-- `python chatbot/indexer.py` runs end-to-end, smoke test shows real results
-- Azure AI Search index contains all chunks
-- `rag_tool.py` updated to hybrid search
-- `pytest chatbot/tests/test_pipeline.py -v` passes 9/9 (8 existing + 1 new)
-- Commit to `dev-1`, report commit hash + indexer smoke test output here
+- `python chatbot/indexer.py` completes without errors, smoke test shows real results
+- Azure AI Search index `atoz-policies` contains all ~140-160 chunks
+- `rag_tool.py` implements all 3 stages: BM25 + vector (RRF) → Cohere rerank → top 5
+- Cohere rerank fallback works correctly when credentials are absent
+- `pytest chatbot/tests/test_pipeline.py -v` passes **10/10** (8 existing + 2 new)
+- Commit to `dev-1`, report commit hash + full indexer output + test results here
+- Commit to `dev-1`, report commit hash + full indexer output + test results here
 
 ---

@@ -1,7 +1,7 @@
 # =============================================================================
 # A to Z Shopping Services — ShopSmart Chatbot
 # Requirements File
-# Python >= 3.11 required
+# Python >= 3.9 required
 # =============================================================================
 
 # -----------------------------------------------------------------------------
@@ -90,6 +90,18 @@ langgraph>=0.2.0
 # -----------------------------------------------------------------------------
 tiktoken>=0.7.0
 numpy>=1.26.0
+
+# -----------------------------------------------------------------------------
+# Cohere Reranker — Stage 2 of RAG pipeline
+# Used for: re-ranking top-10 hybrid search results into final top-5
+# Model: Cohere-rerank-v4.0-pro deployed on Azure AI Foundry (serverless, pay-per-use)
+# Cost: $2.00 per 1,000 queries — negligible at development/testing volume
+# Why Cohere over Azure Semantic Ranker: Semantic Ranker requires Basic tier
+#   ($0.10/hr fixed = ~$73/month). Cohere is pure pay-per-use, no fixed cost.
+# Why Cohere over local HuggingFace: No model download, better quality on
+#   business/policy documents, actively maintained (v4.0 vs v2).
+# -----------------------------------------------------------------------------
+cohere>=5.0.0
 
 # -----------------------------------------------------------------------------
 # API Layer
