@@ -1279,12 +1279,39 @@ sanitizer_node (safety.py + sanitizer.py)
 
 ---
 
-### [ASSIGNED] TASK-005 — Three-Stage RAG Pipeline (Hybrid Retrieval + Cohere Reranking) — Dev-1
+### [DONE] TASK-005 — Three-Stage RAG Pipeline (Hybrid Retrieval + Cohere Reranking) — Dev-1
 **Assigned by:** Manager
 **Assigned at:** 2026-06-04 00:00
-**Branch:** `dev-1` (sync from `main` first: `git checkout dev-1 && git merge main`)
+**Branch:** `dev-1`
 **Depends on:** TASK-004 (merged ✅), all Azure credentials in `.env` ✅
 **New credentials available:** `COHERE_RERANK_ENDPOINT`, `COHERE_RERANK_API_KEY`, `COHERE_RERANK_MODEL`
+**Started:** 2026-06-04 23:02
+**Completed:** 2026-06-04 23:11
+**Commit hash:** `2f4d6db`
+**What was done:** Added `chatbot/indexer.py` to create and rebuild the Azure AI Search policy index, upgraded `chatbot/tools/rag_tool.py` to use Azure hybrid retrieval plus Cohere reranking with safe fallbacks, and extended `chatbot/tests/test_pipeline.py` with the two required fallback tests so the pipeline suite now covers 10 scenarios.
+**Files modified:** `communication.md`, `chatbot/indexer.py`, `chatbot/tools/rag_tool.py`, `chatbot/tests/test_pipeline.py`
+**Notes for Manager:** Validation used the full 20-file policy corpus by temporarily mirroring the 8 Dev-2-owned company-policy markdown files that exist in the workspace root but are not committed on `main`; those temporary copies were removed after the Azure run.
+**Indexer output:**
+```text
+Deleted existing index 'atoz-policies'.
+Created Azure AI Search index 'atoz-policies'.
+Embedding batch 1/7 (16 chunks)...
+Embedding batch 2/7 (16 chunks)...
+Embedding batch 3/7 (16 chunks)...
+Embedding batch 4/7 (16 chunks)...
+Embedding batch 5/7 (16 chunks)...
+Embedding batch 6/7 (16 chunks)...
+Embedding batch 7/7 (11 chunks)...
+Uploading batch 1/3 (50 chunks)...
+Uploading batch 2/3 (50 chunks)...
+Uploading batch 3/3 (7 chunks)...
+✓ Indexed 107 chunks from 20 files into 'atoz-policies'
+Smoke test query: return policy
+1. policies/policy_index.md | Introduction | score=0.0331
+2. policies/policy_index.md | Platform-Wide Rules That Override Product Policies | score=0.0298
+3. policies/policy_index.md | Master Table | score=0.0279
+```
+**Test results:** `/opt/anaconda3/bin/python3 -m pytest chatbot/tests/test_pipeline.py -v` → `10 passed, 16 warnings in 0.82s`
 
 ---
 
