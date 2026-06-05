@@ -1558,3 +1558,216 @@ chatbot/tests/
 - Commit to `dev-1`, report commit hash + full indexer output + test results here
 
 ---
+
+### [ASSIGNED] TASK-006 — Code Documentation & Docstrings — Dev-2
+**Assigned by:** Manager
+**Assigned at:** 2026-06-04 00:00
+**Branch:** `dev-2` (sync from `main` first: `git checkout dev-2 && git merge main`)
+**Parallel to:** TASK-005 (Dev-1) — no file overlap, safe to run simultaneously
+
+---
+
+#### Context & Goal
+
+All Python files in the `chatbot/` and `database/` directories have working code but no documentation. Any new developer joining this project — or anyone reviewing the code — cannot understand what each function does, what it accepts, what it returns, or how the flow works without reading the full implementation.
+
+Your job is to add comprehensive documentation to every function, class, and module. **Do not change any logic. Do not refactor. Do not rename variables. Only add docstrings and inline comments.**
+
+---
+
+#### Documentation Standard — Google-Style Docstrings
+
+Use Google-style docstrings throughout. Every function must follow this format:
+
+```python
+def function_name(param1: type, param2: type) -> return_type:
+    """One-line summary of what this function does.
+
+    Longer description if needed — explain the WHY, not just the WHAT.
+    Describe the flow if it has multiple steps.
+
+    Args:
+        param1: What this parameter is and what values it accepts.
+        param2: What this parameter is and what values it accepts.
+
+    Returns:
+        Description of what is returned and its structure.
+        For dicts, describe the keys. For lists, describe the elements.
+
+    Raises:
+        ExceptionType: When and why this exception is raised.
+
+    Example:
+        >>> result = function_name("hello", 42)
+        >>> result["status"]
+        'pass'
+    """
+```
+
+For classes, add a class-level docstring AND docstrings on every method:
+```python
+class MyClass:
+    """One-line summary of the class purpose.
+
+    Longer description of what this class manages,
+    what state it holds, and when to use it.
+
+    Attributes:
+        attr1: Description of instance attribute.
+        attr2: Description of instance attribute.
+    """
+```
+
+---
+
+#### File-by-File Instructions
+
+---
+
+**`chatbot/state.py`**
+Add a module-level docstring explaining what `ChatState` is and how it flows through the LangGraph pipeline. For each field in the TypedDict, add an inline comment explaining:
+- What sets this field
+- What reads this field
+- What values it can hold
+
+Example:
+```python
+class ChatState(TypedDict, total=False):
+    # Set by: user input. Read by: sanitizer_node, auth_node, judge_node.
+    raw_message: str
+    # Set by: sanitizer_node after passing all checks. Read by: judge_node.
+    sanitized_message: str
+    # "pass" | "blocked". Set by: sanitizer_node. Read by: graph conditional edge.
+    sanitization_status: str
+    ...
+```
+
+---
+
+**`chatbot/safety.py`**
+- Module docstring: explain the two-stage safety check (Prompt Shield + Text Analysis) and why Azure Content Safety is used before the LLM.
+- `ContentSafetyChecker.__init__`: explain what it initialises, what happens when credentials are absent.
+- `check_prompt_shield`: explain what Prompt Shield detects, the SDK path vs REST fallback, and return structure.
+- `check_text_content`: explain severity scoring (0-6 scale), threshold env vars, and return structure.
+- `run_full_check`: explain the sequence (shield first, then content) and why order matters.
+- `output_safety_node`: explain why output is also checked (not just input).
+- Add inline comments on the `try/except` fallback blocks explaining WHY they silently pass (dev mode without Azure credentials).
+
+---
+
+**`chatbot/sanitizer.py`**
+- Module docstring: explain this is the SECOND layer after Azure Content Safety — handles business-logic rules Azure doesn't know about.
+- Explain each compiled regex pattern group at the top: why these specific patterns, what attack they defend against.
+- `sanitize_input`: full docstring with Args, Returns. Add inline comments explaining each detection block and what it catches.
+- Add a comment explaining why the customer's own email is excluded from cross-user probe detection.
+
+---
+
+**`chatbot/auth.py`**
+- Module docstring: explain this module handles both DB connection (SQLite local / Azure SQL production) and customer identity.
+- `_use_azure_sql`: explain the logic — checks for env vars to decide which DB to connect to.
+- `connect_database`: explain the dual-mode pattern (SQLite vs Azure SQL), and why `row_factory = sqlite3.Row` is set.
+- `fetch_all_dicts` / `fetch_one_dict`: explain why these helpers exist (normalise SQLite Row and pyodbc Row into plain dicts).
+- `verify_password`: this is security-critical — add detailed comments explaining:
+  - Why `hmac.compare_digest` is used instead of `==` (timing attack prevention)
+  - What the `pbkdf2$sha256$iterations$salt$hash` format is
+  - What happens if the hash format doesn't match
+- `load_customer_context`: explain the query, what fields are returned, and what the error dict keys mean.
+- `authenticate_customer`: explain the full authentication flow step by step in the docstring.
+
+---
+
+**`chatbot/judge.py`**
+- Module docstring: explain LLM-as-judge routing pattern — why GPT-4o decides the route instead of keyword matching.
+- `SYSTEM_PROMPT`: add a comment above it explaining the three route types and why the prompt is structured this way.
+- `PRODUCT_KEYWORDS`: add a comment explaining why this dict exists (entity extraction fallback when LLM doesn't extract product names).
+- `_llm_is_configured`: explain why this check exists (allows tests to run without Azure credentials).
+- `_build_llm`: explain the parameters, especially `temperature=0` (why deterministic routing matters).
+- `_invoke_llm`: explain what happens when LLM is not configured (returns None → triggers heuristic fallback).
+- `_extract_entities`: explain what entities are extracted and why they matter for downstream SQL queries.
+- `_heuristic_route`: **important** — add a detailed comment explaining this is the fallback when LLM is unavailable, list the keyword groups and what intent they map to.
+- `_parse_llm_payload`: explain the two parsing attempts (direct JSON, then regex extraction) and why both are needed (LLM sometimes wraps JSON in markdown code blocks).
+- `route_message`: explain the full flow — LLM attempt → parse → fallback → state update.
+
+---
+
+**`chatbot/graph.py`**
+- Module docstring: explain LangGraph, what a StateGraph is, and how the nodes connect.
+- `build_graph`: add a flow diagram as a comment at the top of the function:
+```python
+"""
+Flow:
+  sanitizer_node
+      ├─ blocked  → END
+      └─ pass     → auth_guard_node
+                       ├─ unauthenticated → END
+                       └─ authenticated   → judge_node
+                                               ├─ sql   → sql_node   → output_safety → END
+                                               ├─ rag   → rag_node   → output_safety → END
+                                               ├─ both  → both_tools → output_safety → END
+                                               └─ unknown→ rag_node  → output_safety → END
+"""
+```
+- Each inner node function (`sanitizer_node`, `auth_guard_node`, etc.): add a docstring explaining inputs (what state fields it reads), outputs (what state fields it sets), and side effects.
+- Explain `asyncio.gather` in `both_tools_node` — why parallel execution matters for latency.
+- Explain `output_safety_wrapper` — why output is checked even after tools return data.
+
+---
+
+**`chatbot/tools/sql_tool.py`**
+- Module docstring: explain this tool executes customer-scoped SQL queries. Emphasise the security model: every query is bound to `customer_id` — never returns other customers' data.
+- `REFERENCE_DATE`: add a comment explaining why this is configurable via env var (enables testing with a fixed date).
+- `_empty_result`: explain why this standard empty response exists (consistent return shape for all intents).
+- `_mask_last4`: explain why card numbers are masked (PCI compliance — never expose full card).
+- `_build_delivery_summary`: **important** — add detailed comments on the return window calculation:
+  - How `return_deadline` is calculated
+  - What `within_return_window` means
+  - What `days_remaining` shows (0 if expired, not negative)
+- `query_database`: add a high-level docstring explaining all 5 supported intents. For each intent block inside the function, add a comment naming the intent and describing what it queries.
+- Add a comment on the `finally: close_database(connection)` block explaining why `finally` is used (ensures connection always closes even if query fails).
+
+---
+
+**`chatbot/tools/rag_tool.py`**
+- Module docstring: explain the three-stage pipeline — hybrid retrieval (BM25 + vector + RRF) → Cohere rerank → top 5 chunks. Explain the fallback to local keyword search.
+- `STOPWORDS`: add a comment explaining why stopwords are filtered (improves keyword matching quality for the local fallback).
+- `_should_use_azure_search`: explain what all three conditions must be true simultaneously and why.
+- `_split_sections`: explain how markdown `##` headers become chunk boundaries and why section title is kept with the body.
+- `_keyword_tokens`: explain tokenisation, stopword removal, and entity boosting.
+- `_local_keyword_search`: explain the scoring system — base keyword hits + product name bonus + section title bonus. Explain the fallback to `policy_index.md` when nothing matches.
+- `_azure_hybrid_search` (new function from TASK-005): explain BM25 component, vector component, and that Azure internally applies RRF to merge them.
+- `_cohere_rerank` (new function from TASK-005): explain cross-encoder-style scoring, the one-API-call-for-all-candidates efficiency, and the fallback when credentials are absent.
+- `retrieve_policy`: explain the decision logic — Azure path vs local fallback, and what state fields are read.
+
+---
+
+**`database/setup_db.py`**
+- Module docstring: explain this is a developer utility script, not part of the chatbot runtime. Run once to create `ecommerce.db`.
+- `run_sql_script`: explain why `executescript` is used (runs multi-statement SQL files atomically).
+- `fetch_table_counts`: explain what it queries and why it excludes `sqlite_%` tables.
+- `print_table_counts`: explain the column alignment logic.
+- `main`: explain the full sequence — delete existing DB → create fresh → run schema → run seed → print counts → FK check → exit code.
+- Add a comment on `PRAGMA foreign_key_check` explaining what it validates and why exit code 1 signals a problem.
+
+---
+
+#### Rules
+
+1. **Do not change any logic** — no refactoring, no renaming, no restructuring
+2. **Do not remove any existing code** — only add documentation
+3. **Do not add docstrings to test functions** — tests are self-documenting by name
+4. **All docstrings must be accurate** — read the code carefully before writing the docstring
+5. **Inline comments explain WHY, not WHAT** — `# timing-attack safe` not `# compares strings`
+
+---
+
+#### Done Criteria for TASK-006
+- Every function and class in all 10 files has a Google-style docstring
+- All security-critical functions (`verify_password`, `query_database`, `sanitize_input`) have detailed inline comments
+- `graph.py` has the flow diagram comment in `build_graph`
+- `state.py` has inline field comments showing which node sets/reads each field
+- No logic changes — `git diff` should show only added lines (docstrings/comments), never removed or modified logic lines
+- `pytest chatbot/tests/test_pipeline.py -v` still passes 8/8 after documentation added
+- Commit to `dev-2` branch, report commit hash here
+
+---
