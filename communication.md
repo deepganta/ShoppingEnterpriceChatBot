@@ -1278,3 +1278,104 @@ sanitizer_node (safety.py + sanitizer.py)
 - Commit to `dev-1` branch, report commit hash and test output here
 
 ---
+
+### [ASSIGNED] TASK-005 — Azure AI Search Indexer (Real RAG Pipeline) — Dev-1
+**Assigned by:** Manager
+**Assigned at:** 2026-06-04 00:00
+**Branch:** `dev-1` (sync from `main` first: `git checkout dev-1 && git merge main`)
+**Depends on:** TASK-004 (pipeline — merged ✅), Azure AI Search credentials in `.env` ✅
+
+---
+
+#### Context & Why This Matters
+
+Right now the RAG tool runs a local keyword search — it counts word matches, not meaning. A query like *"when can I send the chair back?"* may miss the return policy because it doesn't contain exact matching words.
+
+Real RAG fixes this. Every policy section gets converted into a **vector** (3072 numbers capturing its meaning). At query time the customer's question is also vectorized, and Azure AI Search finds the closest sections by meaning — regardless of exact wording.
+
+This task builds the **indexer**: reads all 20 policy files, generates embeddings, creates the Azure AI Search index, and uploads every chunk. The `rag_tool.py` already has the Azure path wired — it switches automatically when `AZURE_SEARCH_ENDPOINT` is set.
+
+---
+
+#### Files to Index (20 total)
+
+```
+policies/platform_policy.md
+policies/policy_index.md
+policies/products/  (10 product files + 8 company policy files)
+```
+Estimated chunks after splitting by `##` sections: **~140–160 chunks**
+
+---
+
+#### Deliverable 1 — `chatbot/indexer.py`
+
+Run with: `python chatbot/indexer.py`
+
+**Step 1 — Validate env vars**
+Check all required vars are present: `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_EMBEDDING_DEPLOYMENT`, `AZURE_SEARCH_ENDPOINT`, `AZURE_SEARCH_API_KEY`, `AZURE_SEARCH_INDEX_NAME`. Exit with clear error if any missing.
+
+**Step 2 — Create Azure AI Search index**
+Index name from `AZURE_SEARCH_INDEX_NAME`. Schema:
+- `id` (String, key)
+- `source_file` (String, filterable)
+- `section` (String, filterable)
+- `text` (String, searchable)
+- `content_vector` (Collection(Single), searchable, dimensions=3072, profile="default-profile")
+
+Vector search config: HNSW algorithm. If index already exists, delete and recreate (clean reindex).
+
+**Step 3 — Chunk all policy documents**
+Import `_split_sections` from `chatbot.tools.rag_tool` — do not duplicate it. Walk all `.md` files in `policies/` recursively. Build chunk dicts:
+```python
+{"id": "<filename>_<index>", "source_file": "policies/...", "section": "...", "text": "..."}
+```
+Embed text = `f"{section}: {text}"`
+
+**Step 4 — Generate embeddings in batches**
+Use `AzureOpenAIEmbeddings` from `langchain-openai`. Batch size: **16 chunks**. Sleep 0.5s between batches to respect rate limits. Print progress per batch.
+
+**Step 5 — Upload to Azure AI Search**
+Use `SearchClient.upload_documents()`. Batch size: 50. Print progress. Final confirmation line:
+`"✓ Indexed <N> chunks from 20 files into '<index_name>'"`
+
+**Step 6 — Smoke test**
+After indexing, run a test search for `"return policy"`, print top 3 results (source_file + section + score). Warn if empty.
+
+---
+
+#### Deliverable 2 — Update `chatbot/tools/rag_tool.py`
+
+Switch `_azure_vector_search()` to **hybrid search** (keyword + vector):
+```python
+results = client.search(
+    search_text=query,            # keyword component
+    vector_queries=[vector_query], # vector component
+    select=["source_file", "section", "text"],
+    top=int(os.getenv("RAG_TOP_K", "5")),
+)
+```
+Hybrid search merges both result sets via Reciprocal Rank Fusion — more accurate than vector-only.
+
+---
+
+#### Deliverable 3 — Add 1 test to `chatbot/tests/test_pipeline.py`
+
+```python
+def test_azure_search_skipped_without_credentials(monkeypatch):
+    monkeypatch.delenv("AZURE_SEARCH_ENDPOINT", raising=False)
+    monkeypatch.delenv("AZURE_SEARCH_API_KEY", raising=False)
+    from chatbot.tools.rag_tool import _should_use_azure_search
+    assert _should_use_azure_search() is False
+```
+
+---
+
+#### Done Criteria for TASK-005
+- `python chatbot/indexer.py` runs end-to-end, smoke test shows real results
+- Azure AI Search index contains all chunks
+- `rag_tool.py` updated to hybrid search
+- `pytest chatbot/tests/test_pipeline.py -v` passes 9/9 (8 existing + 1 new)
+- Commit to `dev-1`, report commit hash + indexer smoke test output here
+
+---
