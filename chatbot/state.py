@@ -49,3 +49,6 @@ class ChatState(TypedDict, total=False):
     generated_response: str | None 
     # Set if any node fails or blocks execution. Read by: user interface.
     error_message: str | None 
+    # Prior conversation turns. Each entry: {"role": "user"|"assistant", "content": "..."}.
+    # Set by: api.py on each request. Read by: judge_node, responder_node.
+    conversation_history: list[dict[str, str]]

@@ -12,7 +12,7 @@ import re
 from typing import Any
 
 from dotenv import load_dotenv
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_openai import AzureChatOpenAI
 
 from chatbot.state import ChatState
@@ -27,6 +27,7 @@ SYSTEM_PROMPT = """You are a routing judge for the A to Z Shopping Services cust
 
 Your only job is to classify the customer's message and return a JSON object.
 Never answer the question yourself — only classify it.
+- When the customer uses a pronoun ("it", "this", "that") or a vague reference, resolve it from the conversation history above to determine the correct entity and intent.
 
 Classification rules:
 - "sql": The answer requires looking up this specific customer's live data
@@ -113,16 +114,69 @@ def _build_llm() -> AzureChatOpenAI:
     )
 
 
-async def _invoke_llm(message: str) -> str | None:
+async def _invoke_llm(message: str, history: list[dict[str, str]] | None = None) -> str | None:
     """Invokes the Azure OpenAI LLM to classify the message. Returns None if unconfigured."""
     if not _llm_is_configured():
         return None
     llm = _build_llm()
-    response = await llm.ainvoke([SystemMessage(content=SYSTEM_PROMPT), HumanMessage(content=message)])
+    messages: list[Any] = [SystemMessage(content=SYSTEM_PROMPT)]
+
+    if history:
+        for turn in history[-10:]:
+            role = turn.get("role", "user")
+            content = turn.get("content", "")
+            if role == "user":
+                messages.append(HumanMessage(content=content))
+            else:
+                messages.append(AIMessage(content=content))
+
+    messages.append(HumanMessage(content=message))
+    response = await llm.ainvoke(messages)
     return str(response.content)
 
 
-def _extract_entities(message: str) -> dict[str, str]:
+def _recent_history_text(history: list[dict[str, str]] | None) -> list[str]:
+    return [turn.get("content", "") for turn in reversed(history or []) if turn.get("content")]
+
+
+def _product_from_history(history: list[dict[str, str]] | None) -> str | None:
+    for content in _recent_history_text(history):
+        normalized = content.lower()
+        for keyword, canonical_name in PRODUCT_KEYWORDS.items():
+            if keyword in normalized:
+                return canonical_name
+    return None
+
+
+def _delivered_product_from_history(history: list[dict[str, str]] | None) -> str | None:
+    unique_products = list(dict.fromkeys(PRODUCT_KEYWORDS.values()))
+    for content in _recent_history_text(history):
+        normalized = content.lower()
+        if "delivered" not in normalized:
+            continue
+        segments = [segment.strip() for segment in re.split(r"[;\n]", content) if segment.strip()]
+        for segment in segments:
+            segment_lower = segment.lower()
+            if "(delivered" not in segment_lower and "status: delivered" not in segment_lower:
+                continue
+            for product_name in unique_products:
+                if product_name.lower() in segment_lower:
+                    return product_name
+        for product_name in unique_products:
+            if product_name.lower() in normalized:
+                return product_name
+    return None
+
+
+def _order_id_from_history(history: list[dict[str, str]] | None) -> str | None:
+    for content in _recent_history_text(history):
+        match = re.search(r"\bord-\d+\b", content.lower())
+        if match:
+            return match.group(0)
+    return None
+
+
+def _extract_entities(message: str, history: list[dict[str, str]] | None = None) -> dict[str, str]:
     """Extracts entities heuristically from the message.
     
     Args:
@@ -143,6 +197,24 @@ def _extract_entities(message: str) -> dict[str, str]:
             entities["product_name"] = canonical_name
             break
 
+    if "order_id" not in entities:
+        recent_order_id = _order_id_from_history(history)
+        if recent_order_id:
+            entities["order_id"] = recent_order_id
+
+    if "product_name" not in entities and any(
+        token in f" {normalized} "
+        for token in (" it ", " this ", " that ", " this product ", " that product ", " this one ", " that one ")
+    ):
+        recent_product = _product_from_history(history)
+        if recent_product:
+            entities["product_name"] = recent_product
+
+    if "product_name" not in entities and "delivered one" in normalized:
+        delivered_product = _delivered_product_from_history(history)
+        if delivered_product:
+            entities["product_name"] = delivered_product
+
     if "return" in normalized or "returnable" in normalized:
         entities["action"] = "return"
     elif "refund" in normalized:
@@ -159,7 +231,7 @@ def _extract_entities(message: str) -> dict[str, str]:
     return entities
 
 
-def _heuristic_route(message: str) -> dict[str, Any]:
+def _heuristic_route(message: str, history: list[dict[str, str]] | None = None) -> dict[str, Any]:
     """Fallback mechanism for routing when the LLM is unavailable.
     
     Maps common keyword sets directly to expected SQL/RAG intent routes.
@@ -172,7 +244,7 @@ def _heuristic_route(message: str) -> dict[str, Any]:
         A structured dictionary matching the expected JSON output format.
     """
     normalized = message.lower()
-    entities = _extract_entities(message)
+    entities = _extract_entities(message, history)
 
     policy_keywords = ("policy", "terms", "privacy", "warranty", "how do returns work", "company", "about")
     product_spec_keywords = ("spec", "feature", "stock", "seller", "price", "describe")
@@ -190,6 +262,7 @@ def _heuristic_route(message: str) -> dict[str, Any]:
     return_keywords = ("return", "returnable", "eligible", "can i return", "want to return")
     buy_keywords = (
         "want to buy", "i'll buy", "i will buy", "add to cart",
+        "add this to my cart", "add that to my cart",
         "how do i buy", "how to buy", "place an order", "make a purchase",
     )
 
@@ -206,6 +279,9 @@ def _heuristic_route(message: str) -> dict[str, Any]:
             return {"route": "sql", "intent": "get_account_info", "entities": entities}
         if entities.get("order_id"):
             return {"route": "sql", "intent": "get_order_detail", "entities": entities}
+        return {"route": "sql", "intent": "get_orders", "entities": entities}
+
+    if "delivered one" in normalized and entities.get("product_name"):
         return {"route": "sql", "intent": "get_orders", "entities": entities}
 
     if any(keyword in normalized for keyword in return_keywords) and (
@@ -273,11 +349,15 @@ async def route_message(state: ChatState) -> ChatState:
         The updated ChatState with `route`, `intent`, and `entities` populated.
     """
     message = state.get("sanitized_message") or state.get("raw_message") or ""
-    llm_payload = await _invoke_llm(message)
+    history = state.get("conversation_history") or []
+    try:
+        llm_payload = await _invoke_llm(message, history)
+    except TypeError:
+        llm_payload = await _invoke_llm(message)
     parsed = _parse_llm_payload(llm_payload or "")
 
     if parsed is None:
-        parsed = _heuristic_route(message)
+        parsed = _heuristic_route(message, history)
 
     route = parsed.get("route", "rag")
     if route not in {"sql", "rag", "both"}:
@@ -287,5 +367,5 @@ async def route_message(state: ChatState) -> ChatState:
         **state,
         "route": route,
         "intent": parsed.get("intent", "unknown"),
-        "entities": parsed.get("entities", _extract_entities(message)),
+        "entities": parsed.get("entities") or _extract_entities(message, history),
     }

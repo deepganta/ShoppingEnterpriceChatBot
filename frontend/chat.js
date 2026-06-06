@@ -4,6 +4,8 @@ const storageKeys = {
   customerId: "atoz_customer_id",
 };
 
+let conversationHistory = [];
+
 const loginScreen = document.getElementById("login-screen");
 const chatScreen = document.getElementById("chat-screen");
 const loginForm = document.getElementById("login-form");
@@ -138,6 +140,7 @@ async function login(email, password) {
   }
 
   const data = await response.json();
+  conversationHistory = [];
   persistSession(data);
   showChat();
 }
@@ -154,11 +157,12 @@ async function sendMessage(text) {
       "Content-Type": "application/json",
       Authorization: `Bearer ${token}`,
     },
-    body: JSON.stringify({ message: text }),
+    body: JSON.stringify({ message: text, history: conversationHistory }),
   });
 
   if (response.status === 401) {
     clearSession();
+    conversationHistory = [];
     showLogin();
     throw new Error("Session expired, please log in again.");
   }
@@ -203,6 +207,9 @@ chatForm.addEventListener("submit", async (event) => {
     const payload = await sendMessage(text);
     removeTypingIndicator();
     appendBotMessage(payload.response, payload.sources || []);
+    if (payload.history) {
+      conversationHistory = payload.history;
+    }
   } catch (error) {
     removeTypingIndicator();
     appendBotMessage(error.message, []);
@@ -211,6 +218,7 @@ chatForm.addEventListener("submit", async (event) => {
 
 logoutButton.addEventListener("click", () => {
   clearSession();
+  conversationHistory = [];
   messages.innerHTML = "";
   showLogin();
 });
