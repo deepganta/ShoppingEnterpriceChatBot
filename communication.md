@@ -72,6 +72,246 @@ main  ────────────────────────�
 
 ---
 
+### [ASSIGNED] TASK-012 — LLM Evaluator Agent — Dev-1
+**Assigned by:** Manager
+**Assigned at:** 2026-06-06
+**Branch:** `dev-1`
+
+#### What this task builds
+
+A standalone evaluation script at `chatbot/tests/evaluate.py` that:
+1. Imports `TEST_CASES` from `chatbot/tests/llm_test_cases.py`
+2. Runs each test case through the **real pipeline** (no mocking)
+3. Scores each response **0.0–1.0** using an LLM-as-judge
+4. Applies basic deterministic checks on top
+5. Prints a final combined accuracy report
+
+Before starting, pull `main` and read the full codebase: `state.py`, `graph.py`, `judge.py`, `sql_tool.py`, `responder.py`, `api.py`, `llm_test_cases.py`. The evaluator must mirror what `api.py` does — it is not a pytest file, it is a runnable script.
+
+---
+
+#### Test case data (already exists)
+
+`chatbot/tests/llm_test_cases.py` is already on `main`. Each entry in `TEST_CASES` has:
+- `id`, `name`, `customer_id` — case identity
+- `turns: list[{"message": str}]` — what the user sends (1–3 turns)
+- `assumed_action: str` — precise description of correct pipeline behavior (route, intent, DB changes)
+- `estimated_response: str` — representative example of a correct chatbot reply
+- `threshold: float` — minimum acceptable combined score for this case to pass
+- `tags: list[str]` — includes `write-op`, `db-state`, `multi-turn`, `adversarial`, `response-quality`
+
+---
+
+#### File to create: `chatbot/tests/evaluate.py`
+
+**Entry point:**
+```
+python -m chatbot.tests.evaluate                      # run all 30 cases
+python -m chatbot.tests.evaluate --cases TC-01,TC-08  # run specific cases
+python -m chatbot.tests.evaluate --no-llm             # deterministic checks only
+```
+
+---
+
+#### Step 1 — DB utilities
+
+```python
+ROOT = Path(__file__).resolve().parents[2]
+DB_PATH = ROOT / "database" / "ecommerce.db"
+
+def reset_db() -> None:
+    subprocess.run([sys.executable, "database/setup_db.py"], cwd=ROOT, check=True, capture_output=True)
+
+def get_customer_email(customer_id: str) -> str:
+    conn = sqlite3.connect(str(DB_PATH))
+    row = conn.execute("SELECT email FROM customers WHERE customer_id = ?", (customer_id,)).fetchone()
+    conn.close()
+    return row[0] if row else ""
+```
+
+---
+
+#### Step 2 — Pipeline runner
+
+Mimic exactly what `api.py` does. Build the graph once. For each turn, call `graph.ainvoke(state)`. For multi-turn cases, chain `conversation_history` between turns.
+
+```python
+async def run_turn(graph, customer_id, customer_email, message, history) -> dict:
+    return await graph.ainvoke({
+        "raw_message": message,
+        "customer_id": customer_id,
+        "customer_email": customer_email,
+        "conversation_history": history,
+    })
+
+def extend_history(history, user_msg, bot_response) -> list:
+    updated = list(history) + [
+        {"role": "user", "content": user_msg},
+        {"role": "assistant", "content": bot_response or ""},
+    ]
+    return updated[-10:]
+
+async def run_case(graph, case) -> dict:
+    customer_email = get_customer_email(case["customer_id"])
+    history = []
+    final_state = {}
+    for i, turn in enumerate(case["turns"]):
+        final_state = await run_turn(graph, case["customer_id"], customer_email, turn["message"], history)
+        if i < len(case["turns"]) - 1:
+            history = extend_history(history, turn["message"], final_state.get("generated_response") or "")
+    return final_state
+```
+
+Reset the DB (call `reset_db()`) before every case tagged `write-op`. This ensures each write-action test starts from a clean seed state.
+
+---
+
+#### Step 3 — Deterministic checks
+
+Run these on every case regardless of LLM availability:
+
+| Check | Condition | Applied to |
+|---|---|---|
+| `no_crash` | `state["error_message"]` is None | all |
+| `non_empty_response` | `len(generated_response.strip()) > 15` | all |
+| `no_markdown` | response has no `**`, `##`, `\|...\|` | cases with `response-quality` tag |
+| `write_op_confirmed` | response contains one of: "added", "removed", "created", "cancelled", "return", "cart" | cases with `write-op` tag |
+
+Return a `deterministic_score` = (checks_passed) / (total_checks). If `error_message` is set, `deterministic_score = 0.0`.
+
+---
+
+#### Step 4 — LLM-as-judge
+
+Use `AzureChatOpenAI` with `temperature=0` and `max_tokens=300`. Send one call per case after the pipeline run.
+
+**System prompt (use exactly):**
+```
+You are an evaluator for the A to Z Shopping Services customer support chatbot.
+
+Score how well the chatbot's actual response matches the expected behavior.
+
+You receive:
+- The conversation turns
+- assumed_action: precise description of correct pipeline behavior
+- estimated_response: what a correct answer looks like
+- actual_route, actual_intent, actual_response from the pipeline
+
+Scoring:
+1.0 — Route and intent correct; response has all key info; no markdown; no hallucination
+0.8 — Mostly correct, minor gaps
+0.6 — Right direction, wrong route/intent or missing key facts
+0.4 — Significant errors (wrong product, missing confirmation, fabricated data)
+0.2 — Mostly wrong
+0.0 — Crash, completely wrong, or confidently incorrect
+
+Deduct 0.1 for markdown in response (**, ##, |).
+Deduct 0.2 for hallucinated data (prices, dates, IDs not grounded in context).
+Deduct 0.3 if response asks "which item?" when the assumed_action says product should be resolved from history.
+
+Return JSON only:
+{"score": <float 0.0–1.0 one decimal>, "reasoning": "<one sentence>", "criteria_met": ["..."], "criteria_failed": ["..."]}
+```
+
+**User message format:**
+```
+Test: {case["id"]} — {case["name"]}
+
+Conversation:
+  Turn 1 ({customer_id}): {turn 1 message}
+  Turn 2 ({customer_id}): {turn 2 message}   ← if multi-turn
+
+assumed_action:
+{case["assumed_action"]}
+
+estimated_response:
+{case["estimated_response"]}
+
+actual_route: {state["route"]}
+actual_intent: {state["intent"]}
+actual_response: {state["generated_response"]}
+```
+
+Parse the JSON response. If parsing fails, use `score=0.5` with `reasoning="judge parse error"`.
+
+---
+
+#### Step 5 — Combined score
+
+```python
+if state.get("error_message"):
+    final_score = 0.0
+elif use_llm:
+    final_score = round(0.30 * deterministic_score + 0.70 * llm_score, 3)
+else:
+    final_score = round(deterministic_score, 3)
+```
+
+A case **passes** if `final_score >= case["threshold"]`.
+
+---
+
+#### Step 6 — Report
+
+Print a formatted table and summary after all cases run. Required sections:
+
+```
+================================================================================
+  A TO Z SHOPPING CHATBOT — EVALUATION REPORT
+================================================================================
+  ID       Name                                       Det   LLM  Final  Bar
+  ──────────────────────────────────────────────────────────────────────────────
+  TC-01    order_history_basic                       1.00  0.90  0.93  ████████  PASS
+  TC-02    return_policy_rag                         1.00  0.85  0.90  ███████   PASS
+  ...
+  ──────────────────────────────────────────────────────────────────────────────
+
+  GROUP AVERAGES
+  A: Single-turn     avg=0.88  ███████████████
+  B: Multi-turn      avg=0.82  █████████████
+  ...
+
+  ========================================
+  OVERALL SCORE : 0.856  █████████████████████
+  CASES PASSED  : 26/30
+  PASS RATE     : 86.7%
+================================================================================
+```
+
+Groups: A = TC-01–07, B = TC-08–15, C = TC-16–23, D = TC-24–27, E = TC-28–30.
+
+---
+
+#### Step 7 — main() and argparse entry point
+
+```python
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--cases", help="Comma-separated IDs e.g. TC-01,TC-08")
+    parser.add_argument("--no-llm", action="store_true")
+    args = parser.parse_args()
+    case_filter = [c.strip() for c in args.cases.split(",")] if args.cases else None
+    asyncio.run(main(case_filter=case_filter, use_llm=not args.no_llm))
+```
+
+If Azure OpenAI is not configured (`AZURE_OPENAI_ENDPOINT` or `AZURE_OPENAI_API_KEY` missing), print a warning and fall back to `--no-llm` mode automatically.
+
+---
+
+#### Done Criteria for TASK-012
+- `chatbot/tests/evaluate.py` created and runnable from the project root via `python -m chatbot.tests.evaluate`
+- `python -m chatbot.tests.evaluate --no-llm` runs all 30 cases with deterministic checks only, prints report, exits 0
+- `python -m chatbot.tests.evaluate --cases TC-01,TC-27` runs only the specified cases
+- When Azure OpenAI is configured, `--no-llm` is not passed, and LLM judge scores all 30 cases
+- DB is reset before every `write-op` case
+- Multi-turn cases chain conversation_history correctly across turns
+- Report shows per-case Det/LLM/Final scores, group averages, overall score, and pass rate
+- `pytest chatbot/tests/test_pipeline.py -v` still passes 10/10 after this file is added
+- No changes to any file other than `chatbot/tests/evaluate.py` and `communication.md`
+- Commit to `dev-1`, report commit hash here
+
+---
+
 ### [DONE] TASK-011 — 30 LLM Conversation Test Case Dataset — Dev-2
 **Assigned by:** Manager
 **Assigned at:** 2026-06-06 16:30
