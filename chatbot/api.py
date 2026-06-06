@@ -9,7 +9,7 @@ from typing import Annotated, Any
 
 import jwt
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, HTTPException, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -153,7 +153,19 @@ async def login(payload: LoginRequest) -> LoginResponse:
 
 
 @app.post("/chat", response_model=ChatResponse)
-async def chat(payload: ChatRequest, customer_id: Annotated[str, Depends(get_customer_id)]) -> ChatResponse:
+async def chat(
+    payload: ChatRequest,
+    customer_id: Annotated[str, Depends(get_customer_id)],
+    response: Response,
+) -> ChatResponse:
+    response.headers["Cache-Control"] = "no-store"
+
+    if len(payload.history) > 20:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="History exceeds maximum depth.")
+    for turn in payload.history:
+        if turn.get("role") not in ("user", "assistant") or not isinstance(turn.get("content"), str):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Malformed conversation history.")
+
     state = await PIPELINE.ainvoke({
         "raw_message": payload.message,
         "customer_id": customer_id,

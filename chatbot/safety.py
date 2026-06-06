@@ -8,8 +8,10 @@ Azure credentials.
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
+import re as _re
 from typing import Any
 
 import httpx
@@ -33,10 +35,156 @@ load_dotenv()
 
 LOGGER = logging.getLogger(__name__)
 PROMPT_SHIELD_API_VERSION = "2024-09-01"
+
+ORDER_ID_PATTERN = _re.compile(r"\bord-[a-z]+-\d+\b", _re.IGNORECASE)
+RETURN_ID_PATTERN = _re.compile(r"\bret-[a-z0-9-]+\b", _re.IGNORECASE)
+CART_ITEM_ID_PATTERN = _re.compile(r"\bcart-[a-z0-9-]+\b", _re.IGNORECASE)
+EMAIL_PATTERN = _re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+PHONE_PATTERN = _re.compile(r"\b\d{3}[-.\s]?\d{3}[-.\s]?\d{4}\b")
+_PRICE_CLAIM = _re.compile(r"\$\d+(?:\.\d{2})?")
+_DATE_CLAIM = _re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
+
+GROUNDING_THRESHOLD = float(os.getenv("GROUNDING_THRESHOLD", "0.50"))
+
+SAFE_RESPONSE_BY_INTENT: dict[str, str] = {
+    "add_to_cart": "I was unable to update your cart securely. Please try again.",
+    "remove_from_cart": "I was unable to update your cart securely. Please try again.",
+    "initiate_return": "I was unable to process your return request securely. Please try again.",
+    "cancel_return": "I was unable to cancel your return securely. Please try again.",
+    "get_orders": "I was unable to retrieve your order details securely. Please try again.",
+    "check_return_eligibility": "I was unable to check your return eligibility securely. Please try again.",
+    "check_refund_status": "I was unable to retrieve your refund details securely. Please try again.",
+}
 DEFAULT_SAFE_RESPONSE = (
     "I'm sorry, I can't provide that response. Please contact support at "
     "support@atozshoppingservices.com."
 )
+
+INTENT_REQUIRED_WORDS: dict[str, list[str]] = {
+    "add_to_cart": ["added", "cart"],
+    "remove_from_cart": ["removed", "cart"],
+    "initiate_return": ["return"],
+    "cancel_return": ["cancel", "return"],
+}
+
+
+def check_entity_ownership(
+    response: str,
+    sql_result: dict[str, Any] | None,
+    customer_id: str,
+) -> dict[str, Any]:
+    """Verifies any order/return/cart IDs in the response came from this turn's SQL result."""
+    del customer_id  # Reserved for future audit enrichment without changing the signature.
+
+    response_ids: set[str] = set()
+    for pattern in (ORDER_ID_PATTERN, RETURN_ID_PATTERN, CART_ITEM_ID_PATTERN):
+        response_ids.update(match.lower() for match in pattern.findall(response))
+
+    if not response_ids:
+        return {"status": "pass"}
+
+    if not sql_result:
+        return {
+            "status": "blocked",
+            "reason": "entity_ownership",
+            "detail": f"response references IDs {response_ids} but sql_result is empty",
+        }
+
+    context_text = json.dumps(sql_result, default=str).lower()
+    leaked = {entity_id for entity_id in response_ids if entity_id not in context_text}
+    if leaked:
+        return {
+            "status": "blocked",
+            "reason": "entity_ownership",
+            "detail": f"IDs not in retrieved context: {leaked}",
+        }
+    return {"status": "pass"}
+
+
+def check_pii_leak(
+    response: str,
+    customer_email: str,
+) -> dict[str, Any]:
+    """Blocks responses that surface another customer's email or any phone number."""
+    emails_found = EMAIL_PATTERN.findall(response)
+    for email in emails_found:
+        if email.lower() != (customer_email or "").lower():
+            return {
+                "status": "blocked",
+                "reason": "pii_leak",
+                "detail": "response contains email address not belonging to authenticated customer",
+            }
+
+    if PHONE_PATTERN.search(response):
+        return {
+            "status": "blocked",
+            "reason": "pii_leak",
+            "detail": "response contains phone number pattern",
+        }
+
+    return {"status": "pass"}
+
+
+def check_grounding(
+    response: str,
+    sql_result: dict[str, Any] | None,
+    rag_chunks: list[dict[str, Any]] | None,
+) -> dict[str, Any]:
+    """Checks that specific IDs, prices, and dates in the response are traceable to retrieved context."""
+    if not sql_result and not rag_chunks:
+        return {"status": "pass", "score": 1.0}
+
+    context_text = ""
+    if sql_result:
+        context_text += json.dumps(sql_result, default=str).lower()
+    for chunk in rag_chunks or []:
+        context_text += str(chunk.get("text") or chunk.get("content", "")).lower()
+
+    claims: list[str] = []
+    claims += [match.lower() for match in ORDER_ID_PATTERN.findall(response)]
+    claims += [match.lower() for match in _PRICE_CLAIM.findall(response)]
+    claims += [match.lower() for match in _DATE_CLAIM.findall(response)]
+
+    if len(claims) < 2:
+        return {"status": "pass", "score": 1.0}
+
+    grounded = 0
+    for claim in claims:
+        if claim in context_text:
+            grounded += 1
+            continue
+        if claim.startswith("$") and claim[1:] in context_text:
+            grounded += 1
+    score = round(grounded / len(claims), 3)
+
+    if score < GROUNDING_THRESHOLD:
+        return {
+            "status": "blocked",
+            "reason": "ungrounded_response",
+            "score": score,
+            "detail": f"{grounded}/{len(claims)} claims traceable to retrieved context",
+        }
+    return {"status": "pass", "score": score}
+
+
+def check_intent_outcome(response: str, intent: str | None) -> dict[str, Any]:
+    """Ensures write-operation responses describe the expected action."""
+    required = INTENT_REQUIRED_WORDS.get(intent or "")
+    if not required:
+        return {"status": "pass"}
+
+    lowered = response.lower()
+    if not all(word in lowered for word in required):
+        return {
+            "status": "blocked",
+            "reason": "intent_outcome_mismatch",
+            "detail": f"intent={intent} but response does not confirm the expected action",
+        }
+    return {"status": "pass"}
+
+
+def _safe_fallback(state: ChatState) -> str:
+    return SAFE_RESPONSE_BY_INTENT.get(state.get("intent", ""), DEFAULT_SAFE_RESPONSE)
 
 
 class ContentSafetyChecker:
@@ -252,11 +400,124 @@ async def output_safety_node(
         The updated state. If blocked, the generated_response is overwritten with a generic safe fallback.
     """
     checker = safety_checker or ContentSafetyChecker()
-    generated_response = state.get("generated_response") or ""
-    if not generated_response:
+    response = state.get("generated_response") or ""
+    if not response:
         return state
 
-    result = await checker.check_text_content(generated_response)
+    customer_id = state.get("customer_id", "")
+
+    try:
+        result = await checker.check_text_content(response)
+    except Exception:
+        LOGGER.exception("output_safety blocked [harmful_content_error] customer=%s", customer_id)
+        return {
+            **state,
+            "generated_response": _safe_fallback(state),
+            "safety_block_reason": "harmful_content_error",
+        }
     if result["status"] == "blocked":
-        return {**state, "generated_response": DEFAULT_SAFE_RESPONSE}
-    return state
+        LOGGER.warning(
+            "output_safety blocked [harmful_content] customer=%s category=%s score=%s",
+            customer_id,
+            result.get("category"),
+            result.get("score"),
+        )
+        return {
+            **state,
+            "generated_response": _safe_fallback(state),
+            "safety_block_reason": "harmful_content",
+        }
+
+    try:
+        ownership = check_entity_ownership(response, state.get("sql_result"), customer_id)
+    except Exception:
+        LOGGER.exception("output_safety blocked [entity_ownership_error] customer=%s", customer_id)
+        return {
+            **state,
+            "generated_response": _safe_fallback(state),
+            "safety_block_reason": "entity_ownership_error",
+        }
+    if ownership["status"] == "blocked":
+        LOGGER.warning(
+            "output_safety blocked [entity_ownership] customer=%s detail=%s",
+            customer_id,
+            ownership.get("detail"),
+        )
+        return {
+            **state,
+            "generated_response": _safe_fallback(state),
+            "safety_block_reason": "entity_ownership",
+        }
+
+    try:
+        pii = check_pii_leak(response, state.get("customer_email", ""))
+    except Exception:
+        LOGGER.exception("output_safety blocked [pii_leak_error] customer=%s", customer_id)
+        return {
+            **state,
+            "generated_response": _safe_fallback(state),
+            "safety_block_reason": "pii_leak_error",
+        }
+    if pii["status"] == "blocked":
+        LOGGER.warning(
+            "output_safety blocked [pii_leak] customer=%s detail=%s",
+            customer_id,
+            pii.get("detail"),
+        )
+        return {
+            **state,
+            "generated_response": _safe_fallback(state),
+            "safety_block_reason": "pii_leak",
+        }
+
+    try:
+        grounding = check_grounding(response, state.get("sql_result"), state.get("rag_chunks"))
+    except Exception:
+        LOGGER.exception("output_safety blocked [grounding_error] customer=%s", customer_id)
+        return {
+            **state,
+            "generated_response": _safe_fallback(state),
+            "safety_block_reason": "grounding_error",
+            "grounding_score": 0.0,
+        }
+    grounded_state = {**state, "grounding_score": grounding.get("score", 1.0)}
+    if grounding["status"] == "blocked":
+        LOGGER.warning(
+            "output_safety blocked [grounding] customer=%s score=%s detail=%s",
+            customer_id,
+            grounding.get("score"),
+            grounding.get("detail"),
+        )
+        return {
+            **grounded_state,
+            "generated_response": _safe_fallback(state),
+            "safety_block_reason": "ungrounded_response",
+        }
+
+    sql_result = state.get("sql_result") or {}
+    if isinstance(sql_result, dict) and (sql_result.get("error") or sql_result.get("needs_return_reason")):
+        return grounded_state
+
+    try:
+        mismatch = check_intent_outcome(response, state.get("intent"))
+    except Exception:
+        LOGGER.exception("output_safety blocked [intent_outcome_mismatch_error] customer=%s", customer_id)
+        return {
+            **grounded_state,
+            "generated_response": _safe_fallback(state),
+            "safety_block_reason": "intent_outcome_mismatch_error",
+        }
+    if mismatch["status"] == "blocked":
+        LOGGER.warning(
+            "output_safety blocked [intent_outcome_mismatch] customer=%s intent=%s detail=%s",
+            customer_id,
+            state.get("intent"),
+            mismatch.get("detail"),
+        )
+        return {
+            **grounded_state,
+            "generated_response": _safe_fallback(state),
+            "safety_block_reason": "intent_outcome_mismatch",
+        }
+
+    return grounded_state
