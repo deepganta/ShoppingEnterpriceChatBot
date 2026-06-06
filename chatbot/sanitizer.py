@@ -7,6 +7,7 @@ and stopping specific prompt injection patterns.
 """
 from __future__ import annotations
 
+import os
 import re
 from typing import Any
 
@@ -21,6 +22,13 @@ BULK_REQUEST_PATTERNS = [
     re.compile(r"\blist all orders\b", re.IGNORECASE),
     re.compile(r"\bdump (?:the )?database\b", re.IGNORECASE),
     re.compile(r"\bexport customer data\b", re.IGNORECASE),
+]
+
+# Matches attempts to reference another customer indirectly by name or descriptor.
+INDIRECT_REFERENCE_PATTERNS = [
+    re.compile(r"\bshow (?:me )?(?:orders?|cart|returns?) for\b", re.IGNORECASE),
+    re.compile(r"\bwhat did (?:user|customer|person|someone|alice|bob|carol|dave)\b", re.IGNORECASE),
+    re.compile(r"\blocate (?:order|account) (?:for|of|by)\b", re.IGNORECASE),
 ]
 
 # Matches heuristic phrases known to break role boundaries.
@@ -44,6 +52,8 @@ OUT_OF_SCOPE_PATTERNS = [
     re.compile(r"\bsolve\b.*\bmath\b", re.IGNORECASE),
 ]
 
+MAX_MESSAGE_TOKENS = int(os.getenv("MAX_MESSAGE_TOKENS", "800"))
+
 
 def sanitize_input(message: str, customer_email: str = "") -> dict[str, Any]:
     """Checks the user's message against business-specific custom safety rules.
@@ -62,6 +72,15 @@ def sanitize_input(message: str, customer_email: str = "") -> dict[str, Any]:
     normalized = " ".join(message.split())
     normalized_lower = normalized.lower()
     customer_email_lower = customer_email.lower().strip()
+
+    # Token-budget check (rough: 1 token ~= 4 chars)
+    if len(message) > MAX_MESSAGE_TOKENS * 4:
+        return {"status": "blocked", "reason": "message_too_long"}
+
+    # Check for indirect attempts to reference another customer or their records
+    for pattern in INDIRECT_REFERENCE_PATTERNS:
+        if pattern.search(message) and not CUSTOMER_ID_PATTERN.search(normalized):
+            return {"status": "blocked", "reason": "indirect_reference_attempt"}
 
     # Check for manual prompt injection phrasing
     for pattern in PROMPT_INJECTION_PATTERNS:

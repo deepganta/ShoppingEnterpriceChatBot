@@ -8,6 +8,7 @@ customer to fetch data belonging to another customer through this tool.
 from __future__ import annotations
 
 import os
+import sqlite3
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
@@ -23,6 +24,33 @@ load_dotenv()
 # Configurable reference date to enable deterministic tests without mocking time.
 # Uses 2026-06-01 as defined by the application's seed data logic.
 REFERENCE_DATE = date.fromisoformat(os.getenv("CHATBOT_REFERENCE_DATE", "2026-06-01"))
+
+
+def _verify_entity_belongs_to_customer(
+    connection: sqlite3.Connection | Any,
+    customer_id: str,
+    entity_type: str,
+    entity_id: str,
+) -> bool:
+    """Returns True unless an existing entity is confirmed to belong to another customer."""
+    query_map = {
+        "order_id": "SELECT customer_id FROM orders WHERE order_id = ?",
+        "return_id": (
+            "SELECT o.customer_id "
+            "FROM return_requests rr "
+            "JOIN order_items oi ON rr.order_item_id = oi.item_id "
+            "JOIN orders o ON oi.order_id = o.order_id "
+            "WHERE rr.return_id = ?"
+        ),
+    }
+    query = query_map.get(entity_type)
+    if not query:
+        return True
+
+    row = connection.execute(query, (entity_id,)).fetchone()
+    if row is None:
+        return True
+    return row[0] == customer_id
 
 
 def _empty_result(intent: str, summary: str) -> dict[str, Any]:
@@ -156,6 +184,17 @@ def query_database(state: ChatState, db_path: str) -> dict[str, Any]:
 
         if intent == "check_return_eligibility":
             # Intent: check_return_eligibility — Combines order dates with return policy constraints
+            order_id = (entities.get("order_id") or "").strip()
+            if order_id and not _verify_entity_belongs_to_customer(connection, customer_id, "order_id", order_id):
+                return {
+                    "intent": intent,
+                    "rows": [],
+                    "count": 0,
+                    "query_summary": "Order not found in your account.",
+                    "error": "not_found",
+                    "error_detail": "Order not found in your account.",
+                }
+
             base_query = """
                 SELECT
                     o.order_id,
@@ -178,9 +217,9 @@ def query_database(state: ChatState, db_path: str) -> dict[str, Any]:
                   AND o.actual_delivery_date IS NOT NULL
             """
             params: list[Any] = [customer_id]
-            if entities.get("order_id"):
+            if order_id:
                 base_query += " AND o.order_id = ?"
-                params.append(entities["order_id"])
+                params.append(order_id)
             if entities.get("product_name"):
                 base_query += " AND lower(p.product_name) LIKE ?"
                 params.append(f"%{entities['product_name'].lower()}%")
@@ -430,7 +469,18 @@ def query_database(state: ChatState, db_path: str) -> dict[str, Any]:
 
         if intent == "initiate_return":
             product_name = (entities.get("product_name") or "").strip()
+            order_id = (entities.get("order_id") or "").strip()
             return_reason = (entities.get("return_reason") or "").strip()
+
+            if order_id and not _verify_entity_belongs_to_customer(connection, customer_id, "order_id", order_id):
+                return {
+                    "intent": intent,
+                    "rows": [],
+                    "count": 0,
+                    "query_summary": "Order not found in your account.",
+                    "error": "not_found",
+                    "error_detail": "Order not found in your account.",
+                }
 
             query_params: list[Any] = [customer_id]
             order_item_query = """
@@ -442,6 +492,9 @@ def query_database(state: ChatState, db_path: str) -> dict[str, Any]:
                   AND oi.item_status = 'active'
                   AND o.order_status = 'delivered'
             """
+            if order_id:
+                order_item_query += " AND o.order_id = ?"
+                query_params.append(order_id)
             if product_name:
                 order_item_query += " AND lower(p.product_name) LIKE ?"
                 query_params.append(f"%{product_name.lower()}%")
@@ -538,6 +591,21 @@ def query_database(state: ChatState, db_path: str) -> dict[str, Any]:
                 "UPDATE orders SET order_status = 'return_initiated', updated_at = ? WHERE order_id = ?",
                 (now, order_item["order_id"]),
             )
+
+            owner_row = connection.execute(
+                "SELECT customer_id FROM orders WHERE order_id = ?",
+                (order_item["order_id"],),
+            ).fetchone()
+            if not owner_row or owner_row[0] != customer_id:
+                connection.rollback()
+                return {
+                    "intent": intent,
+                    "rows": [],
+                    "count": 0,
+                    "query_summary": "Unable to process request securely.",
+                    "error": "security_check_failed",
+                    "error_detail": "Unable to process request securely.",
+                }
             connection.commit()
 
             return {
@@ -554,6 +622,17 @@ def query_database(state: ChatState, db_path: str) -> dict[str, Any]:
 
         if intent == "cancel_return":
             product_name = (entities.get("product_name") or "").strip()
+            return_id = (entities.get("return_id") or "").strip()
+
+            if return_id and not _verify_entity_belongs_to_customer(connection, customer_id, "return_id", return_id):
+                return {
+                    "intent": intent,
+                    "rows": [],
+                    "count": 0,
+                    "query_summary": "Return request not found in your account.",
+                    "error": "not_found",
+                    "error_detail": "Return request not found in your account.",
+                }
 
             query_params: list[Any] = [customer_id]
             cancel_query = """
@@ -564,6 +643,9 @@ def query_database(state: ChatState, db_path: str) -> dict[str, Any]:
                 WHERE rr.customer_id = ?
                   AND rr.status = 'pending'
             """
+            if return_id:
+                cancel_query += " AND rr.return_id = ?"
+                query_params.append(return_id)
             if product_name:
                 cancel_query += " AND lower(p.product_name) LIKE ?"
                 query_params.append(f"%{product_name.lower()}%")
@@ -594,6 +676,21 @@ def query_database(state: ChatState, db_path: str) -> dict[str, Any]:
                 "UPDATE orders SET order_status = 'delivered', updated_at = ? WHERE order_id = ?",
                 (now, pending["order_id"]),
             )
+
+            owner_row = connection.execute(
+                "SELECT customer_id FROM orders WHERE order_id = ?",
+                (pending["order_id"],),
+            ).fetchone()
+            if not owner_row or owner_row[0] != customer_id:
+                connection.rollback()
+                return {
+                    "intent": intent,
+                    "rows": [],
+                    "count": 0,
+                    "query_summary": "Unable to process request securely.",
+                    "error": "security_check_failed",
+                    "error_detail": "Unable to process request securely.",
+                }
             connection.commit()
 
             return {

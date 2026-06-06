@@ -49,6 +49,10 @@ class ChatState(TypedDict, total=False):
     generated_response: str | None 
     # Set if any node fails or blocks execution. Read by: user interface.
     error_message: str | None 
+    # Set by output_safety_node if any safety check is triggered. Logged but not returned to client.
+    safety_block_reason: str
+    # Set by output_safety_node grounding check. Float 0.0-1.0.
+    grounding_score: float
     # Prior conversation turns. Each entry: {"role": "user"|"assistant", "content": "..."}.
     # Set by: api.py on each request. Read by: judge_node, responder_node.
     conversation_history: list[dict[str, str]]
