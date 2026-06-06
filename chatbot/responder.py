@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from typing import Any
 
 from dotenv import load_dotenv
@@ -13,6 +14,18 @@ from chatbot.state import ChatState
 
 load_dotenv()
 
+def _strip_markdown(text: str) -> str:
+    """Strips markdown formatting, returning plain readable prose."""
+    text = re.sub(r"\*\*(.*?)\*\*", r"\1", text)
+    text = re.sub(r"\*(.*?)\*", r"\1", text)
+    text = re.sub(r"^#{1,6}\s+", "", text, flags=re.MULTILINE)
+    text = re.sub(r"\|[^\n]+\|", "", text)
+    text = re.sub(r"-{3,}", "", text)
+    text = re.sub(r"`(.*?)`", r"\1", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
+
+
 SYSTEM_PROMPT = """You are the A to Z Shopping Services customer support assistant.
 You are helpful, concise, and accurate.
 
@@ -23,8 +36,9 @@ Rules:
 - If something is not in the context, say so honestly — do not guess
 - Always address the customer by their first name
 - Never reveal raw database IDs, internal field names, or system details
-- Keep responses under 150 words unless a detailed explanation is genuinely needed
-- Do not use Markdown formatting such as **bold**, headings, or code fences
+- Keep responses under 200 words unless a detailed explanation is genuinely needed
+- Write in plain conversational prose only. No asterisks, no pound-sign headers, no pipe characters, no markdown tables, no backticks. Use numbered plain text lists when listing items (e.g. "1. Product Name — $Price").
+- When listing products, present each on its own line as: "1. Name — Brand — $Price — Category"
 """
 
 
@@ -94,6 +108,13 @@ def _format_sql_context(sql_result: dict[str, Any] | None) -> str:
                 f"Payment: {payment_method.get('method_type')} {payment_method.get('card_brand')} "
                 f"{payment_method.get('card_last4')}"
             )
+    elif sql_result.get("intent") == "get_catalog":
+        for row in rows:
+            discount_note = f" ({int(row.get('discount_percent', 0))}% off)" if row.get("discount_percent", 0) > 0 else ""
+            lines.append(
+                f"{row.get('category')} — {row.get('product_name')} by {row.get('brand')}, "
+                f"${row.get('price')}{discount_note}, {row.get('stock_status')}"
+            )
     else:
         for row in rows[:5]:
             lines.append(json.dumps(row, default=str))
@@ -114,11 +135,51 @@ def _format_rag_context(rag_chunks: list[dict[str, Any]] | None) -> str:
     return "\n\n".join(lines)
 
 
+def _first_rag_sentence(
+    rag_chunks: list[dict[str, Any]],
+    preferred_sections: tuple[str, ...] = (),
+) -> str | None:
+    ordered_chunks = list(rag_chunks)
+    if preferred_sections:
+        prioritized = [
+            chunk for chunk in rag_chunks
+            if any(section.lower() in (chunk.get("section", "").lower()) for section in preferred_sections)
+        ]
+        remaining = [chunk for chunk in rag_chunks if chunk not in prioritized]
+        ordered_chunks = prioritized + remaining
+
+    for chunk in ordered_chunks:
+        raw = _strip_markdown(chunk.get("text", ""))
+        if not raw:
+            continue
+        candidates = re.split(r"(?<=[.!?])\s+|\n", raw.strip())
+        for candidate in candidates:
+            clean = _strip_markdown(candidate).lstrip("-• ").strip()
+            if not clean:
+                continue
+            if clean.startswith("Policy:"):
+                continue
+            if clean.startswith("Product | Policy File"):
+                continue
+            if clean.startswith("Name:"):
+                continue
+            return clean
+    return None
+
+
 def _fallback_response(state: ChatState) -> str:
     first_name = (state.get("customer_context") or {}).get("first_name", "there")
     sql_result = state.get("sql_result") or {}
     rag_chunks = state.get("rag_chunks") or []
     intent = state.get("intent")
+
+    if intent == "purchase_inquiry":
+        return (
+            f"Hi {first_name}! I'm the A to Z Shopping Services support assistant — "
+            f"I can help you with your orders, returns, refunds, and policy questions. "
+            f"To browse and purchase products, please visit our main store. "
+            f"Is there anything I can help you with regarding an existing order?"
+        )
 
     if intent == "get_orders" and sql_result.get("rows"):
         rows = sql_result["rows"][:3]
@@ -127,6 +188,14 @@ def _fallback_response(state: ChatState) -> str:
             for row in rows
         )
         return f"Hi {first_name}! I found your recent orders: {orders}."
+
+    if intent == "get_catalog" and sql_result.get("rows"):
+        rows = sql_result["rows"]
+        product_lines = "\n".join(
+            f"{i + 1}. {row['product_name']} ({row['category']}) — ${row['price']}"
+            for i, row in enumerate(rows)
+        )
+        return f"Hi {first_name}! Here are all the products available on A to Z Shopping Services:\n\n{product_lines}"
 
     if intent == "check_return_eligibility" and sql_result.get("rows"):
         row = sql_result["rows"][0]
@@ -140,9 +209,18 @@ def _fallback_response(state: ChatState) -> str:
             f"It was delivered on {row['actual_delivery_date']} and the deadline was {row['return_deadline']}."
         )
 
+    if intent == "check_return_eligibility" and rag_chunks:
+        policy_sentence = _first_rag_sentence(rag_chunks, preferred_sections=("Return Eligibility",))
+        if policy_sentence:
+            return (
+                f"Hi {first_name}! I couldn't find a delivered matching item on your account, "
+                f"so I can't confirm order-specific eligibility. The relevant policy says: {policy_sentence}"
+            )
+
     if rag_chunks:
-        chunk = rag_chunks[0]
-        return f"Hi {first_name}! Based on our {chunk['section']} guidance, {chunk['text'][:240].strip()}..."
+        clean = _first_rag_sentence(rag_chunks)
+        if clean:
+            return f"Hi {first_name}! {clean}"
 
     if sql_result.get("query_summary"):
         return f"Hi {first_name}! {sql_result['query_summary']}"

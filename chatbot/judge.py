@@ -30,22 +30,28 @@ Never answer the question yourself — only classify it.
 
 Classification rules:
 - "sql": The answer requires looking up this specific customer's live data
-  (orders, return status, refund status, account details, delivery dates, product purchases)
+  (orders, return status, refund status, account details, delivery dates, products the customer purchased)
 - "rag": The answer requires knowledge of policies, rules, or company information
   (return policy, privacy policy, terms, how returns work, company info, product specs)
 - "both": The answer requires BOTH live customer data AND policy knowledge
   (e.g. "Can I return the laptop I bought?" needs order data + return policy)
+
+Important distinctions:
+- "my product history" / "products I bought" / "what did I order" = sql, intent: get_orders
+- "what products do you sell" / "list your products" = sql, intent: get_catalog
+- "I want to buy X" / "how do I purchase" = rag, intent: purchase_inquiry
+- "what is the return policy" = rag, intent: policy_query
 
 Always return valid JSON only. No explanation. No preamble.
 
 Format:
 {
   "route": "sql" | "rag" | "both",
-  "intent": "<one of: get_orders, get_order_detail, check_return_eligibility, initiate_return, check_refund_status, get_account_info, policy_query, product_query, company_query, mixed>",
+  "intent": "<one of: get_orders, get_order_detail, get_catalog, check_return_eligibility, initiate_return, check_refund_status, get_account_info, policy_query, product_query, purchase_inquiry, company_query, mixed>",
   "entities": {
     "product_name": "<if mentioned>",
     "order_id": "<if mentioned>",
-    "action": "<return | refund | track | cancel | other>"
+    "action": "<return | refund | track | cancel | buy | other>"
   }
 }
 """
@@ -145,6 +151,8 @@ def _extract_entities(message: str) -> dict[str, str]:
         entities["action"] = "track"
     elif "cancel" in normalized:
         entities["action"] = "cancel"
+    elif "buy" in normalized or "purchase" in normalized or "add to cart" in normalized:
+        entities["action"] = "buy"
     else:
         entities["action"] = "other"
 
@@ -167,9 +175,29 @@ def _heuristic_route(message: str) -> dict[str, Any]:
     entities = _extract_entities(message)
 
     policy_keywords = ("policy", "terms", "privacy", "warranty", "how do returns work", "company", "about")
-    product_keywords = ("spec", "feature", "stock", "seller", "price", "describe")
-    order_keywords = ("my order", "my orders", "order status", "recent orders", "refund status", "account", "payment method", "address")
-    return_keywords = ("return", "returnable", "eligible", "refund", "bought", "ordered")
+    product_spec_keywords = ("spec", "feature", "stock", "seller", "price", "describe")
+    catalog_keywords = (
+        "list of products", "what products", "products you offer", "products you sell",
+        "what do you sell", "your catalog", "all products", "show me products",
+        "what can i buy", "available products",
+    )
+    order_keywords = (
+        "my order", "my orders", "order status", "recent orders", "refund status",
+        "account", "payment method", "address", "my product history", "product history",
+        "products i bought", "products i ordered", "what i bought", "what i ordered",
+        "i bought", "i ordered", "my purchases", "my history", "my past orders",
+    )
+    return_keywords = ("return", "returnable", "eligible", "can i return", "want to return")
+    buy_keywords = (
+        "want to buy", "i'll buy", "i will buy", "add to cart",
+        "how do i buy", "how to buy", "place an order", "make a purchase",
+    )
+
+    if any(keyword in normalized for keyword in buy_keywords):
+        return {"route": "rag", "intent": "purchase_inquiry", "entities": entities}
+
+    if any(keyword in normalized for keyword in catalog_keywords):
+        return {"route": "sql", "intent": "get_catalog", "entities": entities}
 
     if any(keyword in normalized for keyword in order_keywords):
         if "refund" in normalized:
@@ -188,10 +216,10 @@ def _heuristic_route(message: str) -> dict[str, Any]:
     if any(keyword in normalized for keyword in policy_keywords):
         return {"route": "rag", "intent": "policy_query", "entities": entities}
 
-    if any(keyword in normalized for keyword in product_keywords) or entities.get("product_name"):
+    if any(keyword in normalized for keyword in product_spec_keywords) or entities.get("product_name"):
         return {"route": "rag", "intent": "product_query", "entities": entities}
 
-    if "who are you" in normalized or "about shopsmart" in normalized:
+    if "who are you" in normalized or "about" in normalized:
         return {"route": "rag", "intent": "company_query", "entities": entities}
 
     return {"route": "rag", "intent": "unknown", "entities": entities}
