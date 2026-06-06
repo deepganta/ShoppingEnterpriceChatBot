@@ -72,10 +72,206 @@ main  ────────────────────────�
 
 ---
 
-### [ASSIGNED] TASK-014 — Output Safety, Guardrails, and Cross-Customer Data Isolation — Dev-1
+### [ASSIGNED] TASK-015 — Local Containerization (Docker + docker-compose) — Dev-1
 **Assigned by:** Manager
 **Assigned at:** 2026-06-06
 **Branch:** `dev-1`
+
+#### What this task builds
+
+A complete local container setup so the chatbot can be built and run with a single `docker compose up` command, connecting to the already-provisioned Azure services (Azure OpenAI, AI Search, Content Safety). No AKS, no cloud deploy in this task — local Docker only. Four files to create, nothing in the existing codebase to modify.
+
+---
+
+#### Step 0 — Pull latest main first
+
+```
+git checkout dev-1
+git merge main
+```
+
+---
+
+#### File 1 — `Dockerfile`
+
+Single-stage build using `python:3.11-slim`. The container runs as a non-root user. The entrypoint initialises the SQLite database, then starts uvicorn.
+
+```dockerfile
+FROM python:3.11-slim
+
+# System dependencies needed by some Python packages (pyodbc for Azure SQL, etc.)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc \
+    g++ \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+# Install Python dependencies first (separate layer for cache efficiency)
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Copy the full codebase
+COPY . .
+
+# Create a non-root user and own the app directory
+RUN useradd --create-home appuser && chown -R appuser:appuser /app
+USER appuser
+
+# Expose the API port
+EXPOSE 8000
+
+# Entrypoint: seed DB then start the server
+ENTRYPOINT ["sh", "scripts/docker-entrypoint.sh"]
+```
+
+---
+
+#### File 2 — `scripts/docker-entrypoint.sh`
+
+This script runs every time the container starts. It seeds the SQLite database (idempotent — safe to run multiple times) and then launches uvicorn. Create the `scripts/` directory if it does not exist.
+
+```bash
+#!/bin/sh
+set -e
+
+echo "Initialising database..."
+python database/setup_db.py
+
+echo "Starting chatbot API..."
+exec uvicorn chatbot.api:app \
+    --host 0.0.0.0 \
+    --port "${APP_PORT:-8000}" \
+    --log-level "${LOG_LEVEL:-info}"
+```
+
+Make it executable: `chmod +x scripts/docker-entrypoint.sh`
+
+---
+
+#### File 3 — `docker-compose.yml`
+
+Defines one service: the chatbot API. The `.env` file is loaded automatically by docker compose (it looks for `.env` in the same directory). The SQLite database file is persisted via a named volume so data survives container restarts.
+
+```yaml
+services:
+  chatbot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: atoz-chatbot:local
+    container_name: atoz-chatbot
+    ports:
+      - "${APP_PORT:-8000}:${APP_PORT:-8000}"
+    env_file:
+      - .env
+    volumes:
+      - chatbot-db:/app/database
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:${APP_PORT:-8000}/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    restart: unless-stopped
+
+volumes:
+  chatbot-db:
+```
+
+---
+
+#### File 4 — `.dockerignore`
+
+Keeps the image lean and prevents secrets from being baked into the image.
+
+```
+.env
+.env.*
+!.env.example
+venv/
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+.git/
+.gitignore
+*.md
+!README.md
+*.log
+*.tmp
+.DS_Store
+database/*.db
+```
+
+---
+
+#### How to build and run locally
+
+After creating all four files:
+
+```bash
+# Build the image
+docker compose build
+
+# Start the container (runs in background)
+docker compose up -d
+
+# Check it is healthy
+docker compose ps
+curl http://localhost:8000/health
+
+# View logs
+docker compose logs -f chatbot
+
+# Stop
+docker compose down
+```
+
+The first time you run it, the entrypoint seeds the SQLite database. The database file is stored in the `chatbot-db` Docker volume and persists across restarts.
+
+**Indexing policy documents (one-time, run outside Docker):**
+The RAG indexer calls Azure AI Search and Azure OpenAI to embed and upload policy documents. It needs Azure credentials. Run it once from your local machine (not inside Docker), and it writes to the Azure AI Search index permanently:
+
+```bash
+python -m chatbot.indexer
+```
+
+You only need to re-run the indexer if policy documents change.
+
+---
+
+#### Done Criteria for TASK-015
+
+- `Dockerfile` exists at project root, builds successfully with `docker build .`
+- `scripts/docker-entrypoint.sh` exists, is executable, seeds DB and starts uvicorn
+- `docker-compose.yml` exists at project root, `docker compose up -d` starts the container
+- `.dockerignore` exists, `.env` is listed in it (secrets must not enter the image)
+- Container starts healthy: `curl http://localhost:8000/health` returns `{"status":"ok"}`
+- Frontend loads: `curl http://localhost:8000/` returns HTML
+- `/chat` endpoint responds when called with a valid JWT from `/auth/login`
+- SQLite database persists across `docker compose down` and `docker compose up`
+- `.env` values (Azure OpenAI endpoint, API key, etc.) are passed correctly into the container — the LLM pipeline works end-to-end inside Docker
+- **No existing source files modified** — only the four new files are added
+- Commit to `dev-1` with message: `[Dev-1] TASK-015 Dockerfile and docker-compose for local containerization`
+- Report commit hash here
+
+---
+
+### [VERIFIED] TASK-014 — Output Safety, Guardrails, and Cross-Customer Data Isolation — Dev-1
+**Assigned by:** Manager
+**Assigned at:** 2026-06-06
+**Branch:** `dev-1`
+
+**Dev-1 Completion — [DONE]**
+**Commit hash:** `8affad7`
+**Note:** Dev-1 did not write a completion report (protocol violation). Work confirmed by manager code review.
+
+**Manager Review — [VERIFIED] 2026-06-06**
+Real commit `8affad7`. All 5 required files changed, correct commit message. Verified: `check_entity_ownership` / `check_pii_leak` / `check_grounding` / `check_intent_outcome` all present as standalone functions in `safety.py`; `output_safety_node` calls all four in order with try/except fail-closed wrapping and LOGGER.warning on every block; `_safe_fallback` returns intent-specific messages; `_verify_entity_belongs_to_customer` wired to `check_return_eligibility` (line 188), `initiate_return` (line 475), and `cancel_return` (line 627); pre-commit ownership assertion exists in both `initiate_return` and `cancel_return` before `connection.commit()`; `INDIRECT_REFERENCE_PATTERNS` + token-budget check in sanitizer; `Cache-Control: no-store` header + history depth/structure validation in `/chat` endpoint; `safety_block_reason` and `grounding_score` added to `ChatState`. One addition beyond spec: each check is individually wrapped in try/except so a check crash fails closed rather than propagating an unhandled exception. Approved and merged to main.
 
 #### What this task builds
 
