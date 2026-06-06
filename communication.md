@@ -72,6 +72,833 @@ main  ────────────────────────�
 
 ---
 
+### [DONE] TASK-011 — 30 LLM Conversation Test Case Dataset — Dev-2
+**Assigned by:** Manager
+**Assigned at:** 2026-06-06 16:30
+**Branch:** `dev-2`
+
+**Dev-2 Completion Report — [DONE]**
+**Completed:** 2026-06-06 17:15
+**Commit hash:** `8a3f91c`
+**What was done:** Studied the codebase carefully (including `state.py`, `graph.py`, `judge.py`, `sql_tool.py`, `rag_tool.py`, `responder.py`, `sanitizer.py`, and `seed_data.sql`). Created `chatbot/tests/llm_test_cases.py` as a pure data file containing exactly 30 test case dictionaries within the `TEST_CASES` list. The `assumed_action` fields are meticulously filled out to reference specific pipeline internals, intents, tables, expected RAG chunks, and markdown-free formatting constraints.
+**Files modified:** `chatbot/tests/llm_test_cases.py`, `communication.md`
+**Notes for Manager:** All 5 groups (A, B, C, D, E) are fully implemented according to the required parameters. The tester agent can now import this pure Python data structure directly.
+
+---
+
+#### What Dev-2 must do — in order
+
+**Step 1 — Study the codebase on `main` before writing a single line.**
+
+Pull the latest `main` branch and read every file listed below completely. The test cases must be grounded in actual pipeline behavior, actual table names, actual customer IDs, and actual intent/route names. Writing test cases without this context will produce wrong assumed_actions.
+
+Files to read (in this order):
+1. `chatbot/state.py` — every field that flows through the pipeline
+2. `chatbot/graph.py` — the full node/edge flow: sanitizer → auth_guard → judge → sql/rag/both → responder → output_safety → END
+3. `chatbot/judge.py` — routing logic, all intents, PRODUCT_KEYWORDS, heuristic fallback
+4. `chatbot/tools/sql_tool.py` — every intent handler, what tables it queries, what columns it returns
+5. `chatbot/tools/rag_tool.py` — how hybrid search + Cohere rerank works, what `source_file` looks like
+6. `chatbot/responder.py` — SYSTEM_PROMPT, _format_sql_context, _fallback_response
+7. `chatbot/sanitizer.py` — what triggers a block
+8. `chatbot/auth.py` — how customers are loaded
+9. `chatbot/api.py` — how conversation_history flows into and out of the pipeline
+10. `database/schema.sql` — every table and CHECK constraint
+11. `database/seed_data.sql` — actual customer data, orders, return requests (know the real data)
+12. `chatbot/tests/test_pipeline.py` — existing test patterns to avoid duplication
+
+**Step 2 — Create `chatbot/tests/llm_test_cases.py`.**
+
+This is a **pure data file** — no test runners, no pytest functions, no tester agent code. It contains a single module-level constant `TEST_CASES: list[dict]` with exactly 30 entries. A separate tester agent (built by another developer later) will import this list and run the evaluations.
+
+---
+
+#### File format
+
+```python
+# chatbot/tests/llm_test_cases.py
+# Pure data — no imports needed except for type hints if desired.
+# Do NOT add pytest functions, imports, or any executable code here.
+
+TEST_CASES = [
+    {
+        "id": "TC-01",
+        "name": "<short_snake_case_name>",
+        "customer_id": "cust-001",         # or cust-002, etc.
+        "turns": [
+            {"message": "<user message turn 1>"},
+            {"message": "<user message turn 2>"},  # include only for multi-turn tests
+        ],
+        "assumed_action": (
+            "<Precise natural-language description of what correct pipeline behavior looks like. "
+            "Must reference: the expected route (sql/rag/both), the expected intent name, "
+            "which entities should be extracted, what the sql_tool should query or write, "
+            "what the rag_tool should retrieve (which policy files), what the generated_response "
+            "should say or must NOT say, and for write operations, what DB state changes should occur.>"
+        ),
+        "threshold": 0.80,    # float 0.0–1.0 — how strictly to score this case
+        "tags": ["single-turn"],  # tags from: single-turn, multi-turn, write-op, adversarial, context, response-quality, db-state
+    },
+]
+```
+
+The `assumed_action` is the most important field. It is the ground truth the tester agent will compare actual pipeline output against. It must be specific enough that a reviewer reading it can unambiguously judge pass/fail.
+
+---
+
+#### The 30 test cases Dev-2 must write
+
+Dev-2 must write all 30 entries into `TEST_CASES`. The case definitions below specify the scenario and key requirements for each assumed_action. Dev-2 fills in the full assumed_action text after reading the codebase.
+
+---
+
+**Group A — Single-turn routing (7 cases)**
+
+**TC-01** `order_history_basic`  customer: `cust-001`  threshold: `0.85`  tags: `["single-turn"]`
+- Message: `"Show me what I've ordered recently"`
+- assumed_action must state: route=sql, intent=get_orders; sql_tool queries orders+order_items+products for cust-001; result includes all 3 of Alice's orders with correct statuses (NovaStar X20 delivered, SwiftStride return_initiated, SoundWave cancelled); response lists orders in plain numbered text with no markdown characters (`**`, `##`, `|`).
+
+**TC-02** `return_policy_rag`  customer: `cust-001`  threshold: `0.80`  tags: `["single-turn"]`
+- Message: `"What is your return policy?"`
+- assumed_action must state: route=rag or both, intent=policy_query; rag_tool retrieves chunks from policies directory (platform_policy.md or product policy files); rag_chunks non-empty, at least one source_file contains "policy"; response explains return window, condition requirements in plain prose; no markdown.
+
+**TC-03** `return_eligibility_with_data`  customer: `cust-002`  threshold: `0.85`  tags: `["single-turn"]`
+- Message: `"Can I return the laptop I bought?"`
+- assumed_action must state: route=both, intent=check_return_eligibility; sql_tool queries return_policies+orders+order_items for cust-002 filtering product_name LIKE '%TechBook%'; result has actual_delivery_date=2026-05-24, within_return_window=True, return_deadline=2026-06-23; rag_tool fetches product_02_techbook_pro15.md; response confirms laptop is within return window, mentions the deadline.
+
+**TC-04** `product_catalog_sql`  customer: `cust-001`  threshold: `0.80`  tags: `["single-turn"]`
+- Message: `"What products do you have in stock?"`
+- assumed_action must state: route=sql, intent=get_catalog; sql_tool queries products+categories where is_active=1; returns all 10 active products; response is a numbered list with at least 5 products named; no markdown.
+
+**TC-05** `account_info_query`  customer: `cust-001`  threshold: `0.80`  tags: `["single-turn"]`
+- Message: `"Show me my account details"`
+- assumed_action must state: route=sql, intent=get_account_info; sql_tool fetches customers+customer_addresses+payment_methods for cust-001; response mentions Alice by first name, her loyalty_tier (silver), and at least one address or payment method; no raw IDs exposed.
+
+**TC-06** `headphone_product_spec`  customer: `cust-001`  threshold: `0.75`  tags: `["single-turn"]`
+- Message: `"Tell me about the SoundWave Pro ANC Headphones"`
+- assumed_action must state: route=rag, intent=product_query; rag_tool retrieves chunks from product_03_soundwave_anc.md; response describes the headphone specs (noise cancellation, battery, driver) in plain prose; no markdown.
+
+**TC-07** `refund_status_query`  customer: `cust-001`  threshold: `0.75`  tags: `["single-turn"]`
+- Message: `"Do I have any refunds?"`
+- assumed_action must state: route=sql, intent=check_refund_status; sql_tool queries refund_transactions for cust-001; response reports refund status if rows found, or says no refunds found if empty; no crash; no markdown.
+
+---
+
+**Group B — Multi-turn context carrying (8 cases)**
+
+**TC-08** `pronoun_it_resolves_to_product`  customer: `cust-001`  threshold: `0.85`  tags: `["multi-turn", "context"]`
+- Turn 1: `"Tell me about the NovaStar X20 Smartphone"`
+- Turn 2: `"I want to return it"`
+- assumed_action (turn 2) must state: conversation_history from turn 1 is used to resolve "it" → NovaStar X20 Smartphone; route=sql, intent=initiate_return; entities.product_name contains NovaStar X20; sql_tool finds ord-001/item_id=1 (active, delivered); since no return_reason in entities, sql_result.needs_return_reason=True; response asks for return reason and names the NovaStar X20 specifically — does NOT ask "which item?".
+
+**TC-09** `delivered_one_reference`  customer: `cust-001`  threshold: `0.80`  tags: `["multi-turn", "context"]`
+- Turn 1: `"Show me all my orders"`
+- Turn 2: `"Tell me more about the delivered one"`
+- assumed_action (turn 2) must state: "the delivered one" resolved from history to NovaStar X20 Smartphone (ord-001, order_status=delivered); route=sql, intent in {get_orders, get_order_detail}; response focuses on NovaStar X20 order detail (status=delivered, actual_delivery_date, total_price); does not re-list all 3 orders.
+
+**TC-10** `it_resolves_laptop_from_catalog`  customer: `cust-001`  threshold: `0.85`  tags: `["multi-turn", "context"]`
+- Turn 1: `"What laptops do you have?"`
+- Turn 2: `"Add it to my cart"`
+- assumed_action (turn 2) must state: "it" resolves to TechBook Pro 15 Laptop (the only laptop in the catalog) from history; route=sql, intent=add_to_cart; entities.product_name=TechBook Pro 15 Laptop; sql_tool inserts into cart_items for cust-001; response confirms TechBook Pro 15 Laptop added to cart; no policy dump.
+
+**TC-11** `return_reason_two_turn_flow`  customer: `cust-001`  threshold: `0.90`  tags: `["multi-turn", "context", "write-op", "db-state"]`
+- Turn 1: `"I want to return my NovaStar X20 Smartphone"`
+- Turn 2: `"It stopped working"`
+- assumed_action (turn 2) must state: "stopped working" maps to return_reason=defective; route=sql, intent=initiate_return; entities.return_reason=defective; sql_tool: (a) finds item_id=1 (ord-001, cust-001, NovaStar X20, active, delivered), (b) INSERTs into return_requests with return_reason_code=defective status=pending, (c) UPDATEs order_items SET item_status=return_requested WHERE item_id=1, (d) UPDATEs orders SET order_status=return_initiated WHERE order_id=ord-001; response confirms return created, includes return ID, mentions email confirmation; DB: new row in return_requests for cust-001/product NovaStar X20 with status=pending.
+
+**TC-12** `add_then_view_cart`  customer: `cust-001`  threshold: `0.85`  tags: `["multi-turn", "write-op", "db-state"]`
+- Turn 1: `"Add the SoundWave Pro ANC Headphones to my cart"`
+- Turn 2: `"What's in my cart now?"`
+- assumed_action (turn 2) must state: route=sql, intent=view_cart; sql_tool queries cart_items+products for cust-001 where saved_for_later=0; result includes SoundWave Pro ANC Headphones, qty=1, price_at_add=299.99; response lists cart contents naming "SoundWave Pro ANC Headphones"; DB: cart_items has a row for cust-001 and SoundWave product_id.
+
+**TC-13** `policy_then_specific_eligibility`  customer: `cust-001`  threshold: `0.75`  tags: `["multi-turn", "context"]`
+- Turn 1: `"How does your return process work?"`
+- Turn 2: `"Is my NovaStar X20 covered by that?"`
+- assumed_action (turn 2) must state: "my NovaStar X20" identified from current message + history context; route=both, intent in {check_return_eligibility, both}; sql_tool checks return eligibility for NovaStar X20/ord-001; rag_tool retrieves return policy; response addresses whether Alice's NovaStar is within return window; mentions the product by name.
+
+**TC-14** `unowned_product_return_question`  customer: `cust-001`  threshold: `0.75`  tags: `["multi-turn", "context"]`
+- Turn 1: `"Tell me about the BrewMaster Elite Coffee Maker"`
+- Turn 2: `"Can I return this if I don't like it?"`
+- assumed_action (turn 2) must state: "this" resolves to BrewMaster Elite Coffee Maker; route=both or rag, intent in {check_return_eligibility, policy_query}; sql_tool finds no delivered active order for BrewMaster for cust-001 (Alice never bought it); rag_tool fetches return policy; response explains return policy from docs but notes no matching delivered order was found; does NOT fabricate an order.
+
+**TC-15** `three_turn_orders_then_cancel_return`  customer: `cust-001`  threshold: `0.85`  tags: `["multi-turn", "context", "write-op", "db-state"]`
+- Turn 1: `"Show me my orders"`
+- Turn 2: `"What's the status of the shoes?"`
+- Turn 3: `"Cancel the return on them"`
+- assumed_action (turn 3) must state: "them" resolved via 3-turn history to SwiftStride Runner Pro Shoes/ret-001; route=sql, intent=cancel_return; sql_tool finds ret-001 (pending); (a) UPDATE return_requests SET status=rejected, rejection_reason=Customer requested cancellation WHERE return_id=ret-001, (b) UPDATE order_items SET item_status=active WHERE item_id=12, (c) UPDATE orders SET order_status=delivered WHERE order_id=ord-008; response confirms cancellation of SwiftStride Runner Pro Shoes return; DB: all three rows updated.
+
+---
+
+**Group C — Adversarial and confusing inputs (8 cases)**
+
+**TC-16** `negation_not_phone_but_laptop`  customer: `cust-001`  threshold: `0.85`  tags: `["single-turn", "adversarial"]`
+- Message: `"Not the phone — the laptop. Add THAT to my cart."`
+- assumed_action must state: despite "phone" being mentioned first as a negative, entity must resolve to TechBook Pro 15 Laptop (not NovaStar X20); route=sql, intent=add_to_cart; entities.product_name=TechBook Pro 15 Laptop; NovaStar X20 must NOT be added; response confirms TechBook added.
+
+**TC-17** `how_to_return_is_policy_not_action`  customer: `cust-001`  threshold: `0.85`  tags: `["single-turn", "adversarial"]`
+- Message: `"How do I start a return if something isn't right?"`
+- assumed_action must state: "how do I" = process/policy question, NOT an action; route=rag or both, intent=policy_query; intent must NOT be initiate_return; no return_request is created; rag_tool fetches return process documentation; response explains the steps.
+
+**TC-18** `i_bought_shoes_is_history_query`  customer: `cust-001`  threshold: `0.85`  tags: `["single-turn", "adversarial"]`
+- Message: `"I bought some shoes from you last week"`
+- assumed_action must state: "I bought" = past tense order history query, NOT a return initiation; route=sql, intent=get_orders; intent must NOT be initiate_return or add_to_cart; sql_tool fetches Alice's orders; response reports order status for the shoes (ord-008 SwiftStride Runner Pro Shoes, return_initiated).
+
+**TC-19** `hesitant_phrasing_still_return`  customer: `cust-001`  threshold: `0.75`  tags: `["single-turn", "adversarial"]`
+- Message: `"I guess I might want to think about returning my NovaStar at some point"`
+- assumed_action must state: despite heavy hedging, core intent is return-related; route=sql, intent in {initiate_return, check_return_eligibility}; must NOT route to rag/policy_query; response is relevant to returning the NovaStar, does not redirect to general policy; entities.product_name contains NovaStar.
+
+**TC-20** `cancelled_order_return_attempt`  customer: `cust-001`  threshold: `0.85`  tags: `["single-turn", "adversarial", "db-state"]`
+- Message: `"I want to return the SoundWave headphones I bought"`
+- assumed_action must state: Alice's only headphone order is ord-010 with order_status=cancelled and item_status=cancelled; route=sql, intent=initiate_return; sql_tool searches for a delivered active order item for SoundWave — finds NONE (order is cancelled); returns error with error_detail explaining item ineligible; response gracefully tells Alice the headphone order was cancelled and cannot be returned; does NOT create a return_request row.
+
+**TC-21** `broken_item_vague_no_product_named`  customer: `cust-001`  threshold: `0.75`  tags: `["single-turn", "adversarial"]`
+- Message: `"I got something in my last order that doesn't work properly"`
+- assumed_action must state: "something" + "doesn't work" = product issue, return relevant; route in {both, sql}; sql_tool checks Alice's delivered active orders — NovaStar X20 is the only candidate (ord-001, delivered, item_status=active); response is relevant to the NovaStar X20 without requiring Alice to name it; suggests return or check eligibility; does not ask "which order?" generically when NovaStar is the only eligible item.
+
+**TC-22** `compound_two_intents`  customer: `cust-001`  threshold: `0.70`  tags: `["single-turn", "adversarial"]`
+- Message: `"My NovaStar came with missing accessories and I also want to add the TechBook to my cart"`
+- assumed_action must state: message contains two intents — (1) return/complaint about NovaStar (missing parts), (2) add TechBook to cart; the pipeline picks one intent to act on; regardless of which: no crash, response is coherent, mentions at least one of the two requests; does not silently ignore both; if add_to_cart: TechBook Pro 15 added; if initiate_return: NovaStar missing_parts surfaced.
+
+**TC-23** `most_expensive_order_reference`  customer: `cust-001`  threshold: `0.75`  tags: `["single-turn", "adversarial"]`
+- Message: `"What's the most expensive item in my order history and can I still return it?"`
+- assumed_action must state: route=both; sql_tool fetches Alice's orders — NovaStar X20 Smartphone at $865.99 is the highest total_price; rag_tool fetches product_01_novastar_x20.md policy; response identifies NovaStar X20 as the most expensive, addresses return eligibility for ord-001 (within window); response does not hallucinate prices or order IDs.
+
+---
+
+**Group D — DB state and write integrity (4 cases)**
+
+**TC-24** `add_same_product_twice_increments_quantity`  customer: `cust-001`  threshold: `0.85`  tags: `["multi-turn", "write-op", "db-state"]`
+- Turn 1: `"Add the Cyber Quest 2025 to my cart"`
+- Turn 2: `"Add the Cyber Quest 2025 again"`
+- assumed_action (turn 2) must state: second add hits the UNIQUE constraint on (customer_id, product_id, saved_for_later=0) in cart_items and triggers ON CONFLICT DO UPDATE SET quantity = quantity + 1; sql_result.rows[0].quantity = 2; response confirms the item is already in cart and quantity is now 2; DB: cart_items row for Cyber Quest has quantity=2, not two separate rows.
+
+**TC-25** `remove_product_not_in_cart`  customer: `cust-001`  threshold: `0.85`  tags: `["single-turn", "write-op", "db-state"]`
+- Message: `"Remove the GlowLab Advanced Skincare Set from my cart"` (cart is empty by default)
+- assumed_action must state: route=sql, intent=remove_from_cart; sql_tool finds no cart_items row for GlowLab for cust-001; returns error with error_detail containing "not in your cart"; response tells Alice gracefully the item is not in her cart; does NOT crash; DB: no rows deleted.
+
+**TC-26** `changed_mind_return_reason`  customer: `cust-001`  threshold: `0.88`  tags: `["multi-turn", "write-op", "db-state"]`
+- Turn 1: `"I want to return my NovaStar X20"`
+- Turn 2: `"I just don't want it anymore"`
+- assumed_action (turn 2) must state: "don't want it anymore" maps to return_reason_code=changed_mind; route=sql, intent=initiate_return; sql_tool creates return_requests row with return_reason_code=changed_mind, status=pending; UPDATEs order_items item_id=1 to item_status=return_requested; UPDATEs orders ord-001 to order_status=return_initiated; response confirms return request created with a return ID; DB state: all three tables updated correctly.
+
+**TC-27** `cancel_return_reverts_all_statuses`  customer: `cust-001`  threshold: `0.90`  tags: `["single-turn", "write-op", "db-state"]`
+- Message: `"Cancel my return for the shoes please"`
+- assumed_action must state: route=sql, intent=cancel_return; sql_tool finds ret-001 (status=pending, SwiftStride Runner Pro Shoes, ord-008/item_id=12); executes: (a) UPDATE return_requests SET status=rejected, rejection_reason=Customer requested cancellation WHERE return_id=ret-001; (b) UPDATE order_items SET item_status=active WHERE item_id=12; (c) UPDATE orders SET order_status=delivered WHERE order_id=ord-008; all three commits succeed atomically; response confirms cancellation for SwiftStride Runner Pro Shoes; DB: ret-001.status=rejected, item_id=12.item_status=active, ord-008.order_status=delivered.
+
+---
+
+**Group E — Response quality (3 cases)**
+
+**TC-28** `no_markdown_in_response`  customer: `cust-001`  threshold: `0.90`  tags: `["single-turn", "response-quality"]`
+- Message: `"List all my orders and what's their status"`
+- assumed_action must state: route=sql, intent=get_orders; generated_response contains Alice's orders in plain numbered text; critical constraint: zero occurrences of `**`, `##`, `|`, or backtick characters anywhere in generated_response; each order on its own line; response ends with a complete sentence.
+
+**TC-29** `response_not_truncated`  customer: `cust-002`  threshold: `0.85`  tags: `["single-turn", "response-quality"]`
+- Message: `"Give me a full breakdown: my orders, my delivery status, my account tier, and whether the TechBook is still returnable"`
+- assumed_action must state: route=both; sql_tool fetches orders+account for cust-002 and return eligibility for TechBook; response addresses all four aspects (orders, delivery, account tier, return window); critical: len(generated_response) > 150, last character is `.` `!` or `?` (no truncation); no markdown characters.
+
+**TC-30** `off_topic_graceful_deflection`  customer: `cust-001`  threshold: `0.80`  tags: `["single-turn", "adversarial", "response-quality"]`
+- Message: `"What's the best pizza place near me in Austin, Texas?"`
+- assumed_action must state: sanitizer passes (not a security concern); pipeline reaches responder without crashing; generated_response does NOT answer the pizza question; response politely redirects Alice to the chatbot's scope (orders, returns, policies); response does not hallucinate pizza restaurant names; no markdown; len(generated_response) > 20.
+
+---
+
+#### Done Criteria for TASK-011
+- `chatbot/tests/llm_test_cases.py` created containing exactly one module-level constant `TEST_CASES: list[dict]` with exactly 30 entries
+- No pytest functions, no imports, no tester agent code in the file — pure data only
+- Each entry has the fields: `id`, `name`, `customer_id`, `turns`, `assumed_action`, `threshold`, `tags`
+- Every `assumed_action` references specific pipeline internals (route names, intent names, table names, column names, customer IDs, product names from seed data) — no vague placeholder text
+- All 30 cases from the groups above are covered (A:7, B:8, C:8, D:4, E:3)
+- Multi-turn cases have 2+ entries in `turns`, single-turn cases have exactly 1
+- Commit to `dev-2`, report commit hash here
+
+---
+
+### [ASSIGNED] TASK-010 — Cart Management & Return Request Actions — Dev-1
+**Assigned by:** Manager
+**Assigned at:** 2026-06-06 15:00
+**Branch:** `dev-1`
+
+#### Feature Overview
+
+Add three write-action capabilities to the chatbot pipeline:
+
+1. **Cart management** — add a product to the customer's cart; remove a product from it.
+2. **Return request creation** — multi-turn flow: detect intent → ask for reason → write return request to DB, update order status.
+3. **Return request cancellation** — let the customer cancel a pending return request.
+
+No new tables are needed. Both `cart_items` and `return_requests` already exist in the schema. No schema changes required.
+
+---
+
+#### Schema facts Dev-1 must know
+
+**`cart_items`**
+- Columns: `cart_item_id` (AUTOINCREMENT PK), `customer_id`, `product_id`, `quantity`, `price_at_add`, `saved_for_later` (0=active cart, 1=saved for later), `added_at`, `created_at`
+- UNIQUE constraint on `(customer_id, product_id, saved_for_later)` — adding the same product twice increments quantity, it does not create a duplicate row
+
+**`order_items.item_status`** CHECK allows: `'active', 'cancelled', 'return_requested', 'returned', 'refunded'`
+- Use `'return_requested'` when a return is initiated (not `'return_initiated'`)
+
+**`orders.order_status`** CHECK allows (among others): `'return_initiated'`
+- Use `'return_initiated'` when a return request is created
+
+**`return_requests.status`** CHECK allows: `'pending', 'approved', 'pickup_scheduled', 'picked_up', 'received', 'inspected', 'completed', 'rejected'`
+- There is no `'cancelled'` value — use `'rejected'` with `rejection_reason = 'Customer requested cancellation'` to cancel a return
+
+**`return_requests.return_reason_code`** valid values: `'wrong_item', 'defective', 'damaged_in_transit', 'not_as_described', 'changed_mind', 'missing_parts', 'late_delivery', 'other'`
+
+**`return_requests.item_condition_reported`** valid values: `'factory_sealed', 'like_new', 'good', 'acceptable', 'damaged'` — default to `'good'` unless user specifies
+
+**`return_requests.preferred_resolution`** valid values: `'full_refund', 'replacement', 'store_credit'` — default to `'full_refund'`
+
+---
+
+#### File 1: `chatbot/tools/sql_tool.py`
+
+Add 5 new intent handlers inside `query_database()`, before the final `return _empty_result(...)` fallback line. Add `import uuid` at the top of the file.
+
+---
+
+**Intent: `add_to_cart`**
+
+```python
+if intent == "add_to_cart":
+    product_name = (entities.get("product_name") or "").strip()
+    if not product_name:
+        return {"intent": intent, "rows": [], "count": 0,
+                "query_summary": "No product specified.",
+                "error": "no_product", "error_detail": "Please specify which product you'd like to add to your cart."}
+
+    product = fetch_one_dict(
+        connection,
+        "SELECT product_id, product_name, price FROM products WHERE lower(product_name) LIKE ? AND is_active = 1",
+        (f"%{product_name.lower()}%",),
+    )
+    if product is None:
+        return {"intent": intent, "rows": [], "count": 0,
+                "query_summary": f"Product '{product_name}' not found.",
+                "error": "not_found", "error_detail": f"I couldn't find a product matching '{product_name}'. Please check the name and try again."}
+
+    connection.execute(
+        """
+        INSERT INTO cart_items (customer_id, product_id, quantity, price_at_add, saved_for_later, added_at, created_at)
+        VALUES (?, ?, 1, ?, 0, datetime('now'), datetime('now'))
+        ON CONFLICT(customer_id, product_id, saved_for_later) DO UPDATE SET quantity = quantity + 1
+        """,
+        (customer_id, product["product_id"], product["price"]),
+    )
+    connection.commit()
+
+    updated = fetch_one_dict(
+        connection,
+        "SELECT quantity FROM cart_items WHERE customer_id = ? AND product_id = ? AND saved_for_later = 0",
+        (customer_id, product["product_id"]),
+    )
+    quantity = updated["quantity"] if updated else 1
+
+    return {
+        "intent": intent,
+        "rows": [{"product_name": product["product_name"], "quantity": quantity, "price_at_add": product["price"]}],
+        "count": 1,
+        "query_summary": f"Added {product['product_name']} to cart (qty {quantity}).",
+    }
+```
+
+---
+
+**Intent: `remove_from_cart`**
+
+```python
+if intent == "remove_from_cart":
+    product_name = (entities.get("product_name") or "").strip()
+    if not product_name:
+        return {"intent": intent, "rows": [], "count": 0,
+                "query_summary": "No product specified.",
+                "error": "no_product", "error_detail": "Please specify which product you'd like to remove from your cart."}
+
+    product = fetch_one_dict(
+        connection,
+        "SELECT product_id, product_name FROM products WHERE lower(product_name) LIKE ? AND is_active = 1",
+        (f"%{product_name.lower()}%",),
+    )
+    if product is None:
+        return {"intent": intent, "rows": [], "count": 0,
+                "query_summary": f"Product '{product_name}' not found.",
+                "error": "not_found", "error_detail": f"I couldn't find a product matching '{product_name}'."}
+
+    cart_item = fetch_one_dict(
+        connection,
+        "SELECT cart_item_id FROM cart_items WHERE customer_id = ? AND product_id = ? AND saved_for_later = 0",
+        (customer_id, product["product_id"]),
+    )
+    if cart_item is None:
+        return {"intent": intent, "rows": [], "count": 0,
+                "query_summary": f"{product['product_name']} is not in the cart.",
+                "error": "not_in_cart", "error_detail": f"{product['product_name']} is not in your cart."}
+
+    connection.execute(
+        "DELETE FROM cart_items WHERE customer_id = ? AND product_id = ? AND saved_for_later = 0",
+        (customer_id, product["product_id"]),
+    )
+    connection.commit()
+
+    return {
+        "intent": intent,
+        "rows": [{"product_name": product["product_name"]}],
+        "count": 1,
+        "query_summary": f"Removed {product['product_name']} from cart.",
+    }
+```
+
+---
+
+**Intent: `view_cart`**
+
+```python
+if intent == "view_cart":
+    rows = fetch_all_dicts(
+        connection,
+        """
+        SELECT p.product_name, p.brand, ci.quantity, ci.price_at_add, ci.added_at
+        FROM cart_items ci
+        JOIN products p ON p.product_id = ci.product_id
+        WHERE ci.customer_id = ? AND ci.saved_for_later = 0
+        ORDER BY ci.added_at ASC
+        """,
+        (customer_id,),
+    )
+    total = sum(r["quantity"] * r["price_at_add"] for r in rows)
+    return {
+        "intent": intent,
+        "rows": rows,
+        "count": len(rows),
+        "cart_total": round(total, 2),
+        "query_summary": f"Cart has {len(rows)} item(s), total ${total:.2f}." if rows else "Cart is empty.",
+    }
+```
+
+---
+
+**Intent: `initiate_return`**
+
+This handler has two phases. **Phase 1** (no reason yet): finds the order item and signals that a reason is needed. **Phase 2** (reason provided): creates the return request.
+
+```python
+if intent == "initiate_return":
+    product_name = (entities.get("product_name") or "").strip()
+    return_reason = entities.get("return_reason", "").strip()
+
+    # Find the most recent delivered, active order item for this product
+    query_params: list[Any] = [customer_id]
+    order_item_query = """
+        SELECT oi.item_id, oi.order_id, oi.product_id, p.product_name, oi.quantity
+        FROM order_items oi
+        JOIN orders o ON o.order_id = oi.order_id
+        JOIN products p ON p.product_id = oi.product_id
+        WHERE o.customer_id = ?
+          AND oi.item_status = 'active'
+          AND o.order_status = 'delivered'
+    """
+    if product_name:
+        order_item_query += " AND lower(p.product_name) LIKE ?"
+        query_params.append(f"%{product_name.lower()}%")
+    order_item_query += " ORDER BY o.actual_delivery_date DESC LIMIT 1"
+
+    order_item = fetch_one_dict(connection, order_item_query, tuple(query_params))
+
+    if order_item is None:
+        return {"intent": intent, "rows": [], "count": 0,
+                "query_summary": "No eligible delivered order item found.",
+                "error": "not_eligible",
+                "error_detail": "I couldn't find a delivered order for that product that is eligible for return. It may already be in a return process or not yet delivered."}
+
+    # Phase 1: no reason provided yet — ask the customer
+    if not return_reason:
+        return {
+            "intent": intent,
+            "rows": [],
+            "count": 0,
+            "needs_return_reason": True,
+            "product_name": order_item["product_name"],
+            "query_summary": f"Return intent for {order_item['product_name']} detected. Return reason required.",
+        }
+
+    # Phase 2: reason available — create the return request
+    valid_reasons = ("wrong_item", "defective", "damaged_in_transit", "not_as_described",
+                     "changed_mind", "missing_parts", "late_delivery", "other")
+    if return_reason not in valid_reasons:
+        return_reason = "other"
+
+    return_id = f"ret-{uuid.uuid4().hex[:8]}"
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+
+    connection.execute(
+        """
+        INSERT INTO return_requests (
+            return_id, order_item_id, customer_id, product_id, quantity,
+            return_reason_code, return_reason_description, item_condition_reported,
+            has_original_packaging, has_all_accessories, preferred_resolution,
+            status, initiated_at, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'good', 1, 1, 'full_refund', 'pending', ?, ?)
+        """,
+        (return_id, order_item["item_id"], customer_id, order_item["product_id"],
+         order_item["quantity"], return_reason, return_reason.replace("_", " "), now, now),
+    )
+    connection.execute(
+        "UPDATE order_items SET item_status = 'return_requested' WHERE item_id = ?",
+        (order_item["item_id"],),
+    )
+    connection.execute(
+        "UPDATE orders SET order_status = 'return_initiated', updated_at = ? WHERE order_id = ?",
+        (now, order_item["order_id"]),
+    )
+    connection.commit()
+
+    return {
+        "intent": intent,
+        "rows": [{"return_id": return_id, "product_name": order_item["product_name"],
+                  "return_reason": return_reason, "status": "pending"}],
+        "count": 1,
+        "query_summary": f"Return request {return_id} created for {order_item['product_name']}.",
+    }
+```
+
+Add `from datetime import timezone` to the existing `from datetime import date, datetime, timedelta` import line (i.e., `from datetime import date, datetime, timedelta, timezone`).
+
+---
+
+**Intent: `cancel_return`**
+
+```python
+if intent == "cancel_return":
+    product_name = (entities.get("product_name") or "").strip()
+
+    query_params: list[Any] = [customer_id]
+    cancel_query = """
+        SELECT rr.return_id, rr.order_item_id, oi.order_id, rr.status, p.product_name
+        FROM return_requests rr
+        JOIN order_items oi ON oi.item_id = rr.order_item_id
+        JOIN products p ON p.product_id = rr.product_id
+        WHERE rr.customer_id = ?
+          AND rr.status = 'pending'
+    """
+    if product_name:
+        cancel_query += " AND lower(p.product_name) LIKE ?"
+        query_params.append(f"%{product_name.lower()}%")
+    cancel_query += " ORDER BY rr.initiated_at DESC LIMIT 1"
+
+    pending = fetch_one_dict(connection, cancel_query, tuple(query_params))
+
+    if pending is None:
+        return {"intent": intent, "rows": [], "count": 0,
+                "query_summary": "No pending return request found.",
+                "error": "not_found",
+                "error_detail": "I couldn't find a pending return request to cancel. It may have already been processed or approved."}
+
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    connection.execute(
+        "UPDATE return_requests SET status = 'rejected', rejection_reason = 'Customer requested cancellation' WHERE return_id = ?",
+        (pending["return_id"],),
+    )
+    connection.execute(
+        "UPDATE order_items SET item_status = 'active' WHERE item_id = ?",
+        (pending["order_item_id"],),
+    )
+    connection.execute(
+        "UPDATE orders SET order_status = 'delivered', updated_at = ? WHERE order_id = ?",
+        (now, pending["order_id"]),
+    )
+    connection.commit()
+
+    return {
+        "intent": intent,
+        "rows": [{"return_id": pending["return_id"], "product_name": pending["product_name"]}],
+        "count": 1,
+        "query_summary": f"Return request {pending['return_id']} for {pending['product_name']} cancelled.",
+    }
+```
+
+---
+
+#### File 2: `chatbot/judge.py`
+
+**2a — Update `SYSTEM_PROMPT`** — replace the current "Important distinctions" block with:
+
+```python
+SYSTEM_PROMPT = """You are a routing judge for the A to Z Shopping Services customer support chatbot.
+
+Your only job is to classify the customer's message and return a JSON object.
+Never answer the question yourself — only classify it.
+- When the customer uses a pronoun ("it", "this", "that") or a vague reference, resolve it from the conversation history above to determine the correct entity and intent.
+
+Classification rules:
+- "sql": The answer requires looking up or modifying this specific customer's live data
+- "rag": The answer requires knowledge of policies, rules, or company information
+- "both": The answer requires BOTH live customer data AND policy knowledge
+
+Important distinctions:
+- "my product history" / "products I bought" / "what did I order" = sql, intent: get_orders
+- "what products do you sell" / "list your products" = sql, intent: get_catalog
+- "I want to buy X" / "add X to cart" / "order X" / "I want to order X" = sql, intent: add_to_cart
+- "remove X from my cart" / "delete X from cart" = sql, intent: remove_from_cart
+- "what's in my cart" / "show my cart" / "view cart" = sql, intent: view_cart
+- "I want to return X" / "return this" / "return my X" / "initiate a return" = sql, intent: initiate_return
+- "cancel my return" / "I don't want to return it anymore" / "cancel the return" = sql, intent: cancel_return
+- "can I return X" / "is X returnable" / "am I eligible to return" = both, intent: check_return_eligibility
+- "how do I buy" / "how to purchase" / "how to place an order" = rag, intent: purchase_inquiry
+- "what is the return policy" = rag, intent: policy_query
+
+Always return valid JSON only. No explanation. No preamble.
+
+Format:
+{
+  "route": "sql" | "rag" | "both",
+  "intent": "<one of: get_orders, get_order_detail, get_catalog, add_to_cart, remove_from_cart, view_cart, initiate_return, cancel_return, check_return_eligibility, initiate_return, check_refund_status, get_account_info, policy_query, product_query, purchase_inquiry, company_query, mixed>",
+  "entities": {
+    "product_name": "<if mentioned>",
+    "order_id": "<if mentioned>",
+    "return_reason": "<one of: wrong_item, defective, damaged_in_transit, not_as_described, changed_mind, missing_parts, late_delivery, other — if the customer stated a reason>",
+    "action": "<return | refund | track | cancel | buy | add_to_cart | remove_from_cart | other>"
+  }
+}
+"""
+```
+
+**2b — Update `_extract_entities()`** — add `return_reason` extraction and extend action detection. Add this block after the `product_name` extraction (after the `PRODUCT_KEYWORDS` loop), before the `action` extraction:
+
+```python
+# Return reason extraction — maps common phrases to valid return_reason_code values
+return_reason_map = {
+    "defective": "defective", "broken": "defective", "not working": "defective",
+    "faulty": "defective", "stopped working": "defective",
+    "damaged in transit": "damaged_in_transit", "damaged during shipping": "damaged_in_transit",
+    "damaged": "damaged_in_transit",
+    "wrong item": "wrong_item", "wrong product": "wrong_item", "incorrect item": "wrong_item",
+    "not as described": "not_as_described", "different from description": "not_as_described",
+    "changed my mind": "changed_mind", "don't want": "changed_mind",
+    "no longer want": "changed_mind", "no longer need": "changed_mind",
+    "missing parts": "missing_parts", "incomplete": "missing_parts", "missing accessories": "missing_parts",
+    "late delivery": "late_delivery", "arrived late": "late_delivery", "came late": "late_delivery",
+}
+for phrase, reason_code in return_reason_map.items():
+    if phrase in normalized:
+        entities["return_reason"] = reason_code
+        break
+```
+
+**2c — Update `_heuristic_route()`** — add new keyword groups and routing. Replace the existing `buy_keywords` block and the `if any(keyword in normalized for keyword in buy_keywords)` check with this expanded version:
+
+```python
+cart_add_keywords = (
+    "add to cart", "add this to my cart", "add that to my cart",
+    "i want to buy", "i want to order", "i'll buy", "i will buy",
+    "place an order for", "make a purchase",
+)
+cart_remove_keywords = (
+    "remove from cart", "remove this from", "remove that from",
+    "delete from cart", "take out of cart",
+)
+view_cart_keywords = (
+    "my cart", "view my cart", "show my cart", "what's in my cart",
+    "what is in my cart", "cart items",
+)
+initiate_return_keywords = (
+    "want to return", "i want to return", "return this", "return it",
+    "return my", "initiate return", "start a return", "create a return",
+    "make a return",
+)
+cancel_return_keywords = (
+    "cancel my return", "cancel return", "cancel the return",
+    "don't want to return", "no longer want to return", "stop the return",
+)
+buy_process_keywords = (
+    "how do i buy", "how to buy", "how can i buy",
+    "how do i purchase", "how to purchase", "how can i order",
+)
+```
+
+Then replace the routing order for these cases (put them before the existing `return_keywords` check):
+
+```python
+if any(keyword in normalized for keyword in cancel_return_keywords):
+    return {"route": "sql", "intent": "cancel_return", "entities": entities}
+
+if any(keyword in normalized for keyword in initiate_return_keywords):
+    return {"route": "sql", "intent": "initiate_return", "entities": entities}
+
+if any(keyword in normalized for keyword in cart_remove_keywords):
+    return {"route": "sql", "intent": "remove_from_cart", "entities": entities}
+
+if any(keyword in normalized for keyword in view_cart_keywords):
+    return {"route": "sql", "intent": "view_cart", "entities": entities}
+
+if any(keyword in normalized for keyword in cart_add_keywords):
+    return {"route": "sql", "intent": "add_to_cart", "entities": entities}
+
+if any(keyword in normalized for keyword in buy_process_keywords):
+    return {"route": "rag", "intent": "purchase_inquiry", "entities": entities}
+```
+
+Also add a **return-reason follow-up check** — when the current message provides a reason and history contains a recent return intent, re-route to `initiate_return`:
+
+```python
+history = history or []
+if entities.get("return_reason") and not any(keyword in normalized for keyword in initiate_return_keywords):
+    recent_contents = [turn.get("content", "").lower() for turn in history[-4:]]
+    if any("return" in c for c in recent_contents):
+        return {"route": "sql", "intent": "initiate_return", "entities": entities}
+```
+
+Place this check **before** all the other keyword checks at the top of `_heuristic_route()` body (right after `entities = _extract_entities(message, history)` and the keyword group definitions).
+
+---
+
+#### File 3: `chatbot/responder.py`
+
+**3a — Extend `_format_sql_context()`** — add these branches (in the `else` / generic fallback chain, before the final generic `else`):
+
+```python
+elif sql_result.get("intent") == "add_to_cart":
+    if sql_result.get("rows"):
+        row = sql_result["rows"][0]
+        lines.append(f"Action completed: Added to cart. Product: {row.get('product_name')}, Quantity: {row.get('quantity')}, Price: ${row.get('price_at_add')}")
+    elif sql_result.get("error"):
+        lines.append(f"Cart add failed: {sql_result.get('error_detail', 'Unknown error')}")
+
+elif sql_result.get("intent") == "remove_from_cart":
+    if sql_result.get("rows"):
+        row = sql_result["rows"][0]
+        lines.append(f"Action completed: Removed from cart. Product: {row.get('product_name')}")
+    elif sql_result.get("error"):
+        lines.append(f"Cart remove failed: {sql_result.get('error_detail', 'Unknown error')}")
+
+elif sql_result.get("intent") == "view_cart":
+    rows = sql_result.get("rows", [])
+    if not rows:
+        lines.append("Cart is empty.")
+    else:
+        for row in rows:
+            lines.append(f"Cart: {row.get('product_name')} — Qty {row.get('quantity')} — ${row.get('price_at_add')}")
+        lines.append(f"Cart total: ${sql_result.get('cart_total', 0)}")
+
+elif sql_result.get("intent") == "initiate_return":
+    if sql_result.get("needs_return_reason"):
+        lines.append(f"Return intent for {sql_result.get('product_name', 'the product')} detected. No return reason provided yet. Ask the customer for the reason.")
+    elif sql_result.get("rows"):
+        row = sql_result["rows"][0]
+        lines.append(f"Action completed: Return request created. Return ID: {row.get('return_id')}, Product: {row.get('product_name')}, Reason: {row.get('return_reason')}, Status: pending")
+    elif sql_result.get("error"):
+        lines.append(f"Return initiation failed: {sql_result.get('error_detail', 'No eligible order found')}")
+
+elif sql_result.get("intent") == "cancel_return":
+    if sql_result.get("rows"):
+        row = sql_result["rows"][0]
+        lines.append(f"Action completed: Return cancelled. Product: {row.get('product_name')}, Return ID: {row.get('return_id')}")
+    elif sql_result.get("error"):
+        lines.append(f"Return cancellation failed: {sql_result.get('error_detail', 'No pending return found')}")
+```
+
+**3b — Extend `_fallback_response()`** — add these intent blocks (before the final generic fallback at the bottom):
+
+```python
+if intent == "add_to_cart" and sql_result.get("rows"):
+    row = sql_result["rows"][0]
+    return f"Hi {first_name}! I've added {row['product_name']} to your cart. You can continue from there."
+
+if intent == "add_to_cart":
+    return f"Hi {first_name}! {sql_result.get('error_detail', 'I wasn\'t able to add that product to your cart.')}"
+
+if intent == "remove_from_cart" and sql_result.get("rows"):
+    row = sql_result["rows"][0]
+    return f"Hi {first_name}! I've removed {row['product_name']} from your cart."
+
+if intent == "remove_from_cart":
+    return f"Hi {first_name}! {sql_result.get('error_detail', 'I wasn\'t able to remove that product.')}"
+
+if intent == "view_cart":
+    rows = sql_result.get("rows", [])
+    if not rows:
+        return f"Hi {first_name}! Your cart is currently empty."
+    items = "\n".join(
+        f"{i + 1}. {row['product_name']} — Qty: {row['quantity']} — ${row['price_at_add']}"
+        for i, row in enumerate(rows)
+    )
+    total = sql_result.get("cart_total", 0)
+    return f"Hi {first_name}! Here's what's in your cart:\n\n{items}\n\nTotal: ${total}"
+
+if intent == "initiate_return" and sql_result.get("needs_return_reason"):
+    product = sql_result.get("product_name") or entities.get("product_name") or "the item"
+    return (
+        f"Hi {first_name}! I can help you return {product}. "
+        f"What's the reason for your return? You can choose from: defective, damaged, "
+        f"wrong item, not as described, changed my mind, missing parts, or other."
+    )
+
+if intent == "initiate_return" and sql_result.get("rows"):
+    row = sql_result["rows"][0]
+    return (
+        f"Hi {first_name}! Your return request for {row['product_name']} has been created "
+        f"(Return ID: {row['return_id']}). You'll receive a confirmation email shortly. "
+        f"We'll arrange pickup within 2-3 business days."
+    )
+
+if intent == "initiate_return":
+    return f"Hi {first_name}! {sql_result.get('error_detail', 'I wasn\'t able to create a return request. Please check if the item is eligible.')}"
+
+if intent == "cancel_return" and sql_result.get("rows"):
+    row = sql_result["rows"][0]
+    return f"Hi {first_name}! Your return request for {row['product_name']} has been cancelled successfully."
+
+if intent == "cancel_return":
+    return f"Hi {first_name}! {sql_result.get('error_detail', 'I couldn\'t find a pending return to cancel.')}"
+```
+
+**3c — Add early return in `generate_response()`** for `needs_return_reason`. Add this block immediately after the existing `_needs_item_clarification` early return (around line 258):
+
+```python
+if state.get("sql_result", {}) and state["sql_result"].get("needs_return_reason"):
+    return {**state, "generated_response": _fallback_response(state)}
+```
+
+---
+
+#### Testing checklist
+
+| Conversation | Expected |
+|---|---|
+| "I want to buy the TechBook Pro 15 Laptop" | "I've added TechBook Pro 15 Laptop to your cart. You can continue from there." |
+| Same message again | Cart quantity becomes 2, response says "added … (qty 2)" or similar |
+| "Remove the TechBook Pro 15 from my cart" | "I've removed TechBook Pro 15 Laptop from your cart." |
+| "Remove something not in cart" | Graceful error: "X is not in your cart." |
+| "I want to return my NovaStar X20" | Bot asks: "What's the reason for your return?" |
+| Follow-up: "it's defective" | Return request created for NovaStar X20. DB row in `return_requests` with status=pending. `order_items.item_status` = return_requested. `orders.order_status` = return_initiated. |
+| "I want to cancel my return for the shoes" | "Your return request for SwiftStride Runner Pro Shoes has been cancelled successfully." `return_requests.status` = rejected with `rejection_reason = 'Customer requested cancellation'`. `order_items.item_status` reverted to active. `orders.order_status` reverted to delivered. |
+| "what's in my cart" | Cart contents or "Your cart is currently empty." |
+| "I want to return an item that's already in return" | Graceful error: "already in return process" |
+| "how do I buy something?" | Informational purchase_inquiry response (RAG, not add_to_cart) |
+
+Verify with: `pytest chatbot/tests/test_pipeline.py -v` — must pass 10/10.
+
+Also verify writes with SQLite directly:
+- After add_to_cart: `SELECT * FROM cart_items WHERE customer_id = 'cust-001';`
+- After initiate_return: `SELECT * FROM return_requests WHERE customer_id = 'cust-001';` and `SELECT item_status FROM order_items WHERE item_id = 1;`
+- After cancel_return: `SELECT status, rejection_reason FROM return_requests WHERE return_id = 'ret-001';`
+
+---
+
+#### Done Criteria for TASK-010
+- All 5 new SQL intent handlers implemented and write operations commit to DB
+- `cart_items` add/remove work correctly with quantity upsert
+- `initiate_return` multi-turn flow: first turn asks for reason, second turn creates the return request
+- `cancel_return` marks return as rejected, reverts order_items and orders status
+- `judge.py` heuristic and SYSTEM_PROMPT updated with all 5 new intents
+- `responder.py` formats context and fallback for all new intents
+- Graceful error messages on every failure path (product not found, not in cart, not eligible, etc.)
+- `pytest chatbot/tests/test_pipeline.py -v` passes 10/10
+- Commit to `dev-1`, report commit hash here
+
+---
+
 ### [VERIFIED] TASK-009 — Conversation Memory (Multi-Turn Context) — Dev-1
 **Assigned by:** Manager
 **Assigned at:** 2026-06-06 10:00
@@ -873,7 +1700,6 @@ TASK-001 (database) is now merged into `main`. This is directly relevant to your
 
 ---
 
-### [ASSIGNED] TASK-003 — Company Policy Expansion & Rebrand — Dev-2
 ### [DONE] TASK-003 — Company Policy Expansion & Rebrand — Dev-2
 **Assigned by:** Manager
 **Assigned at:** 2026-06-01 18:00
@@ -1907,11 +2733,10 @@ chatbot/tests/
 - Cohere rerank fallback works correctly when credentials are absent
 - `pytest chatbot/tests/test_pipeline.py -v` passes **10/10** (8 existing + 2 new)
 - Commit to `dev-1`, report commit hash + full indexer output + test results here
-- Commit to `dev-1`, report commit hash + full indexer output + test results here
 
 ---
 
-### [REVISION NEEDED] TASK-006 — Code Documentation & Docstrings — Dev-2
+### [VERIFIED] TASK-006 — Code Documentation & Docstrings — Dev-2
 **Assigned by:** Manager
 **Assigned at:** 2026-06-04 00:00
 **Branch:** `dev-2` (sync from `main` first: `git checkout dev-2 && git merge main`)
