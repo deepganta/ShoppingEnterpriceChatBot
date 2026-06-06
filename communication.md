@@ -72,10 +72,421 @@ main  ────────────────────────�
 
 ---
 
-### [ASSIGNED] TASK-013 — Update PROJECT_OVERVIEW.md to Reflect Current Codebase — Dev-1
+### [ASSIGNED] TASK-014 — Output Safety, Guardrails, and Cross-Customer Data Isolation — Dev-1
 **Assigned by:** Manager
 **Assigned at:** 2026-06-06
 **Branch:** `dev-1`
+
+#### What this task builds
+
+A complete guardrails and data-isolation layer across five files. The goal is to ensure:
+1. The pipeline never returns data belonging to a different customer.
+2. Every specific claim in a response is traceable to what was actually retrieved this turn.
+3. No PII from other customers leaks through the output.
+4. Write operations can never target a record belonging to the wrong customer.
+5. Incoming conversation history cannot be used to inject fabricated context.
+
+The pipeline already has JWT auth (`customer_id` from token, not request body — do not change this). The existing `output_safety_node` in `safety.py` only runs `check_text_content`. This task extends it with four new checks and adds guardrails at the SQL layer and the sanitizer.
+
+---
+
+#### Step 0 — Pull the latest main first
+
+```
+git checkout dev-1
+git merge main
+```
+
+Then read these files completely before writing a single line:
+1. `chatbot/safety.py` — the full `ContentSafetyChecker` and `output_safety_node`
+2. `chatbot/sanitizer.py` — all existing patterns and the `sanitize_input` function
+3. `chatbot/tools/sql_tool.py` — every intent handler, all SQL queries
+4. `chatbot/api.py` — the `/chat` endpoint, `ChatRequest`, `ChatResponse`
+5. `chatbot/state.py` — every field in `ChatState`
+6. `chatbot/graph.py` — node wiring so you know what state fields each node can see
+
+---
+
+#### File 1 — `chatbot/safety.py` (primary work)
+
+The `output_safety_node` currently only calls `check_text_content`. You will add **four** new checks that run after `check_text_content` passes. All checks follow the same fail-closed pattern: if a check raises an unexpect exception, it logs and blocks (does not silently pass).
+
+**Add at the top of the file (after existing imports):**
+
+```python
+import json
+import re as _re
+
+ORDER_ID_PATTERN = _re.compile(r'\bord-[a-z]+-\d+\b', _re.IGNORECASE)
+RETURN_ID_PATTERN = _re.compile(r'\bret-[a-z0-9-]+\b', _re.IGNORECASE)
+CART_ITEM_ID_PATTERN = _re.compile(r'\bcart-[a-z0-9-]+\b', _re.IGNORECASE)
+EMAIL_PATTERN = _re.compile(r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b')
+PHONE_PATTERN = _re.compile(r'\b\d{3}[-.\s]?\d{3}[-.\s]?\d{4}\b')
+
+GROUNDING_THRESHOLD = float(os.getenv("GROUNDING_THRESHOLD", "0.50"))
+
+SAFE_RESPONSE_BY_INTENT: dict[str, str] = {
+    "add_to_cart": "I was unable to update your cart securely. Please try again.",
+    "remove_from_cart": "I was unable to update your cart securely. Please try again.",
+    "initiate_return": "I was unable to process your return request securely. Please try again.",
+    "cancel_return": "I was unable to cancel your return securely. Please try again.",
+    "get_orders": "I was unable to retrieve your order details securely. Please try again.",
+    "check_return_eligibility": "I was unable to check your return eligibility securely. Please try again.",
+    "check_refund_status": "I was unable to retrieve your refund details securely. Please try again.",
+}
+DEFAULT_SAFE_RESPONSE = (
+    "I'm sorry, I can't provide that response. Please contact support at "
+    "support@atozshoppingservices.com."
+)
+```
+
+**Check 1 — Entity ownership (`check_entity_ownership`)**
+
+Extracts every order ID, return ID, and cart item ID from the generated response and verifies each one appears in the `sql_result` that was fetched this turn. If the response mentions an ID that was never in the retrieved data, block it — it is either hallucinated or belongs to another customer.
+
+```python
+def check_entity_ownership(
+    response: str,
+    sql_result: dict | None,
+    customer_id: str,
+) -> dict[str, Any]:
+    response_ids: set[str] = set()
+    for pattern in (ORDER_ID_PATTERN, RETURN_ID_PATTERN, CART_ITEM_ID_PATTERN):
+        response_ids.update(m.lower() for m in pattern.findall(response))
+
+    if not response_ids:
+        return {"status": "pass"}
+
+    if not sql_result:
+        # Response contains IDs but nothing was retrieved — block
+        return {
+            "status": "blocked",
+            "reason": "entity_ownership",
+            "detail": f"response references IDs {response_ids} but sql_result is empty",
+        }
+
+    context_text = json.dumps(sql_result).lower()
+    leaked = {eid for eid in response_ids if eid not in context_text}
+    if leaked:
+        return {
+            "status": "blocked",
+            "reason": "entity_ownership",
+            "detail": f"IDs not in retrieved context: {leaked}",
+        }
+    return {"status": "pass"}
+```
+
+**Check 2 — PII scan (`check_pii_leak`)**
+
+Scans the response for email addresses and phone numbers. If an email is found that does not match the current customer's email (case-insensitive), block it. Any phone number in the output is blocked unconditionally — the schema has no legitimate reason to include phone numbers in chat responses.
+
+```python
+def check_pii_leak(
+    response: str,
+    customer_email: str,
+) -> dict[str, Any]:
+    emails_found = EMAIL_PATTERN.findall(response)
+    for email in emails_found:
+        if email.lower() != (customer_email or "").lower():
+            return {
+                "status": "blocked",
+                "reason": "pii_leak",
+                "detail": "response contains email address not belonging to authenticated customer",
+            }
+
+    if PHONE_PATTERN.search(response):
+        return {
+            "status": "blocked",
+            "reason": "pii_leak",
+            "detail": "response contains phone number pattern",
+        }
+
+    return {"status": "pass"}
+```
+
+**Check 3 — Grounding score (`check_grounding`)**
+
+Extracts specific numeric and ID claims from the response (prices formatted as `$X.XX`, order IDs, dates formatted as `YYYY-MM-DD`) and checks what fraction appear in the retrieved context (sql_result + rag_chunks). If the grounding score falls below `GROUNDING_THRESHOLD` (default 0.50) AND the response contains at least two checkable claims, block it.
+
+Skip this check entirely when: `sql_result` is None AND `rag_chunks` is empty (the response is a fallback/safety message with no retrieved data backing it).
+
+```python
+_PRICE_CLAIM = _re.compile(r'\$\d+(?:\.\d{2})?')
+_DATE_CLAIM = _re.compile(r'\b\d{4}-\d{2}-\d{2}\b')
+
+def check_grounding(
+    response: str,
+    sql_result: dict | None,
+    rag_chunks: list[dict[str, Any]] | None,
+) -> dict[str, Any]:
+    if not sql_result and not rag_chunks:
+        return {"status": "pass", "score": 1.0}
+
+    context_text = ""
+    if sql_result:
+        context_text += json.dumps(sql_result).lower()
+    for chunk in (rag_chunks or []):
+        context_text += chunk.get("content", "").lower()
+
+    claims: list[str] = []
+    claims += [m.lower() for m in ORDER_ID_PATTERN.findall(response)]
+    claims += [m.lower() for m in _PRICE_CLAIM.findall(response)]
+    claims += [m.lower() for m in _DATE_CLAIM.findall(response)]
+
+    if len(claims) < 2:
+        return {"status": "pass", "score": 1.0}
+
+    grounded = sum(1 for c in claims if c in context_text)
+    score = round(grounded / len(claims), 3)
+
+    if score < GROUNDING_THRESHOLD:
+        return {
+            "status": "blocked",
+            "reason": "ungrounded_response",
+            "score": score,
+            "detail": f"{grounded}/{len(claims)} claims traceable to retrieved context",
+        }
+    return {"status": "pass", "score": score}
+```
+
+**Check 4 — Intent-outcome mismatch (`check_intent_outcome`)**
+
+For write-operation intents, verify the response actually describes the correct action. This catches the case where the LLM correctly executed the DB write but hallucinated the wrong outcome in the response.
+
+```python
+INTENT_REQUIRED_WORDS: dict[str, list[str]] = {
+    "add_to_cart":      ["added", "cart"],
+    "remove_from_cart": ["removed", "cart"],
+    "initiate_return":  ["return"],
+    "cancel_return":    ["cancel", "return"],
+}
+
+def check_intent_outcome(response: str, intent: str | None) -> dict[str, Any]:
+    required = INTENT_REQUIRED_WORDS.get(intent or "")
+    if not required:
+        return {"status": "pass"}
+
+    lowered = response.lower()
+    if not all(word in lowered for word in required):
+        return {
+            "status": "blocked",
+            "reason": "intent_outcome_mismatch",
+            "detail": f"intent={intent} but response does not confirm the expected action",
+        }
+    return {"status": "pass"}
+```
+
+**Update `output_safety_node` to run all four checks:**
+
+```python
+async def output_safety_node(
+    state: ChatState,
+    safety_checker: ContentSafetyChecker | None = None,
+) -> ChatState:
+    checker = safety_checker or ContentSafetyChecker()
+    response = state.get("generated_response") or ""
+    if not response:
+        return state
+
+    # Existing check — harmful content
+    result = await checker.check_text_content(response)
+    if result["status"] == "blocked":
+        return {**state, "generated_response": _safe_fallback(state)}
+
+    # Check 1 — entity ownership
+    ownership = check_entity_ownership(response, state.get("sql_result"), state.get("customer_id", ""))
+    if ownership["status"] == "blocked":
+        LOGGER.warning("output_safety blocked [entity_ownership] customer=%s detail=%s", state.get("customer_id"), ownership.get("detail"))
+        return {**state, "generated_response": _safe_fallback(state)}
+
+    # Check 2 — PII leak
+    pii = check_pii_leak(response, state.get("customer_email", ""))
+    if pii["status"] == "blocked":
+        LOGGER.warning("output_safety blocked [pii_leak] customer=%s", state.get("customer_id"))
+        return {**state, "generated_response": _safe_fallback(state)}
+
+    # Check 3 — grounding
+    grounding = check_grounding(response, state.get("sql_result"), state.get("rag_chunks"))
+    if grounding["status"] == "blocked":
+        LOGGER.warning("output_safety blocked [grounding] customer=%s score=%s", state.get("customer_id"), grounding.get("score"))
+        return {**state, "generated_response": _safe_fallback(state)}
+
+    # Check 4 — intent-outcome mismatch
+    mismatch = check_intent_outcome(response, state.get("intent"))
+    if mismatch["status"] == "blocked":
+        LOGGER.warning("output_safety blocked [intent_outcome_mismatch] customer=%s intent=%s", state.get("customer_id"), state.get("intent"))
+        return {**state, "generated_response": _safe_fallback(state)}
+
+    return state
+
+
+def _safe_fallback(state: ChatState) -> str:
+    return SAFE_RESPONSE_BY_INTENT.get(state.get("intent", ""), DEFAULT_SAFE_RESPONSE)
+```
+
+---
+
+#### File 2 — `chatbot/tools/sql_tool.py`
+
+Add a helper function that runs a pre-authorization check for any entity ID extracted from the user's message before the main query uses it. Call this helper in every intent handler that accepts an entity ID from user input.
+
+**Add this helper near the top of the file (after imports):**
+
+```python
+def _verify_entity_belongs_to_customer(
+    connection: sqlite3.Connection,
+    customer_id: str,
+    entity_type: str,
+    entity_id: str,
+) -> bool:
+    """Returns True if entity_id belongs to customer_id, or if entity_id does not exist.
+    Returns False only when the entity exists but belongs to a different customer.
+    Non-existence is handled by the normal query flow — not here.
+    """
+    query_map = {
+        "order_id": "SELECT customer_id FROM orders WHERE order_id = ?",
+        "return_id": "SELECT rr.customer_id FROM return_requests rr JOIN order_items oi ON rr.order_item_id = oi.item_id JOIN orders o ON oi.order_id = o.order_id WHERE rr.return_id = ?",
+    }
+    query = query_map.get(entity_type)
+    if not query:
+        return True
+
+    row = connection.execute(query, (entity_id,)).fetchone()
+    if row is None:
+        return True  # entity doesn't exist — let the caller handle "not found"
+    return row[0] == customer_id
+```
+
+**Where to call it:**
+
+- In `check_return_eligibility`: if `entities.get("order_id")` is set, call `_verify_entity_belongs_to_customer(conn, customer_id, "order_id", order_id)` before the eligibility query. If it returns False, return `{"error": "Order not found in your account."}`.
+- In `initiate_return` Phase 2: verify the order_id before any INSERT.
+- In `cancel_return`: verify the return_id before the UPDATE.
+
+The error message must always be `"Order not found in your account."` or `"Return request not found in your account."` — never reveal whether the entity exists for another customer.
+
+**Write-op guard — add to every INSERT/UPDATE handler:**
+
+Before every `connection.commit()` in `initiate_return` and `cancel_return`, add a final ownership assertion:
+
+```python
+# Final ownership assertion before commit
+owner_row = connection.execute(
+    "SELECT customer_id FROM orders WHERE order_id = ?", (order_id,)
+).fetchone()
+if not owner_row or owner_row[0] != customer_id:
+    connection.rollback()
+    return {"error": "Unable to process request securely."}
+```
+
+---
+
+#### File 3 — `chatbot/sanitizer.py`
+
+Add two new pattern groups and call them from `sanitize_input`.
+
+**Pattern group 1 — indirect reference attacks:**
+
+```python
+# Matches attempts to reference another customer by name/email/ID in the message.
+INDIRECT_REFERENCE_PATTERNS = [
+    re.compile(r'\bshow (?:me )?(?:orders?|cart|returns?) for\b', re.IGNORECASE),
+    re.compile(r'\bwhat did (?:user|customer|person|someone|alice|bob|carol|dave)\b', re.IGNORECASE),
+    re.compile(r'\blocate (?:order|account) (?:for|of|by)\b', re.IGNORECASE),
+]
+```
+
+**Pattern group 2 — context flooding:**
+
+```python
+MAX_MESSAGE_TOKENS = int(os.getenv("MAX_MESSAGE_TOKENS", "800"))
+```
+
+Add to `sanitize_input` before the existing checks:
+
+```python
+# Token-budget check (rough: 1 token ≈ 4 chars)
+if len(message) > MAX_MESSAGE_TOKENS * 4:
+    return {"status": "blocked", "reason": "message_too_long"}
+
+# Indirect reference check
+for pattern in INDIRECT_REFERENCE_PATTERNS:
+    if pattern.search(message):
+        return {"status": "blocked", "reason": "indirect_reference_attempt"}
+```
+
+---
+
+#### File 4 — `chatbot/api.py`
+
+Add a `Cache-Control: no-store` response header to the `/chat` endpoint so that chat responses with personalized data are never cached by proxies or CDN layers. Also validate that incoming history does not exceed a reasonable depth.
+
+```python
+from fastapi import Depends, FastAPI, HTTPException, Response, status
+
+# In the chat endpoint signature:
+async def chat(
+    payload: ChatRequest,
+    customer_id: Annotated[str, Depends(get_customer_id)],
+    response: Response,
+) -> ChatResponse:
+    response.headers["Cache-Control"] = "no-store"
+
+    # Reject oversized or structurally malformed history
+    if len(payload.history) > 20:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="History exceeds maximum depth.")
+    for turn in payload.history:
+        if turn.get("role") not in ("user", "assistant") or not isinstance(turn.get("content"), str):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Malformed conversation history.")
+```
+
+---
+
+#### File 5 — `chatbot/state.py`
+
+Add two fields to `ChatState` so the safety layer can surface what it did for observability:
+
+```python
+# Set by output_safety_node if any check is triggered. Logged but not returned to client.
+safety_block_reason: str
+# Set by output_safety_node grounding check. Float 0.0–1.0.
+grounding_score: float
+```
+
+---
+
+#### Done Criteria for TASK-014
+
+- `check_entity_ownership`, `check_pii_leak`, `check_grounding`, `check_intent_outcome` all exist in `chatbot/safety.py` as standalone functions (individually testable)
+- `output_safety_node` calls all four checks in order after `check_text_content`; each blocked check logs a warning with `customer_id` and reason
+- `_safe_fallback` returns an intent-specific message when one is configured
+- `_verify_entity_belongs_to_customer` exists in `sql_tool.py` and is called before queries in `check_return_eligibility`, `initiate_return`, and `cancel_return`
+- Final ownership assertion exists before `connection.commit()` in `initiate_return` and `cancel_return`
+- `INDIRECT_REFERENCE_PATTERNS` and token-budget check added to `sanitizer.py` and called from `sanitize_input`
+- `Cache-Control: no-store` header set on every `/chat` response
+- History depth and structure validation added to the `/chat` endpoint
+- `safety_block_reason` and `grounding_score` fields added to `ChatState`
+- `pytest chatbot/tests/test_pipeline.py -v` still passes 10/10 after all changes
+- `python -m chatbot.tests.evaluate --no-llm` still runs all 30 cases without crashing
+- **Only the five files listed are modified** — no changes to `graph.py`, `judge.py`, `responder.py`, `auth.py`, `rag_tool.py`, or any test file
+- Commit to `dev-1` branch with message: `[Dev-1] TASK-014 output safety, guardrails, and cross-customer data isolation`
+- Report commit hash here
+
+---
+
+### [VERIFIED] TASK-013 — Update PROJECT_OVERVIEW.md to Reflect Current Codebase — Dev-1
+**Assigned by:** Manager
+**Assigned at:** 2026-06-06
+**Branch:** `dev-1`
+
+**Dev-1 Completion Report — [DONE]**
+**Completed:** 2026-06-06
+**Commit hash:** `e71285c`
+**What was done:** Updated `PROJECT_OVERVIEW.md` to reflect all architectural additions from TASK-007 through TASK-012. Updated the customer action table, system architecture ASCII diagram, component tables, file inventory, seed data facts, build progress, next steps, and getting started instructions. No other files were touched.
+**Files modified:** `PROJECT_OVERVIEW.md`
+
+**Manager Review — [VERIFIED] 2026-06-06**
+Real commit `e71285c`. Only `PROJECT_OVERVIEW.md` changed (337 insertions, 326 deletions). Correct commit message. Sections verified: team structure updated (Dev-1 now owns full Python backend), architecture diagram reflects LangGraph pipeline, customer action table reflects all 14 intents including cart/return, build progress marks TASK-007 through TASK-012 as complete, TC-24 routing gap noted as known issue, last updated date correct. Approved and merged to main.
 
 #### Before you touch a single file — do these steps in order
 
