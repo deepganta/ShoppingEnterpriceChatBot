@@ -72,6 +72,16 @@ main  ────────────────────────�
 
 ---
 
+### [DONE] TASK-010 — Cart Management & Return Request Actions — Dev-1
+**Completed:** 2026-06-06 14:49
+**Branch:** `dev-1`
+**Commit hash:** `df511a4`
+**What was done:** Added cart management SQL actions for add, remove, and view flows, plus return-request actions for initiate and cancel flows. Updated judge routing and entity extraction so cart commands resolve reliably, return reasons can be captured across turns, and a follow-up message like `it's defective` can complete a previously-started return request. Extended responder formatting and local fallbacks for all five new intents, including the prompt asking for a return reason before creation.
+**Files modified:** `chatbot/tools/sql_tool.py`, `chatbot/judge.py`, `chatbot/responder.py`, `communication.md`
+**Notes for Manager:** `pytest chatbot/tests/test_pipeline.py -v` passed `10/10`. Live API validation on `http://127.0.0.1:8000` passed for add-to-cart, remove-from-cart, view-cart, initiate-return with follow-up reason, cancel-return, and purchase-info fallback flows. Direct SQLite verification confirmed cart writes updated `cart_items`, return creation inserted a `pending` row in `return_requests` and marked the matching `order_items` / `orders` rows as in-return, and cancel-return marked the return as `rejected` with `Customer requested cancellation` while restoring the related item and order statuses.
+
+---
+
 ### [DONE] TASK-009 — Conversation Memory (Multi-Turn Context) — Dev-1
 **Completed:** 2026-06-06 13:49
 **Branch:** `dev-1`
