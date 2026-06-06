@@ -274,6 +274,32 @@ def query_database(state: ChatState, db_path: str) -> dict[str, Any]:
                 "query_summary": f"Loaded account profile, {len(addresses)} addresses, and {len(payment_methods)} payment methods.",
             }
 
+        if intent == "get_catalog":
+            # Intent: get_catalog — Returns all active products with name, brand, price, stock, category
+            rows = fetch_all_dicts(
+                connection,
+                """
+                SELECT
+                    p.product_name,
+                    p.brand,
+                    p.price,
+                    p.stock_status,
+                    p.discount_percent,
+                    c.name AS category
+                FROM products p
+                JOIN categories c ON c.category_id = p.category_id
+                WHERE p.is_active = 1
+                ORDER BY c.name, p.product_name
+                """,
+                (),
+            )
+            return {
+                "intent": intent,
+                "rows": rows,
+                "count": len(rows),
+                "query_summary": f"Found {len(rows)} active products across all categories.",
+            }
+
         return _empty_result(intent, f"No SQL handler is defined for intent {intent}.")
     finally:
         # Ensures the database connection is closed safely even if a runtime exception or malformed SQL query occurs.

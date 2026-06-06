@@ -68,13 +68,25 @@ function isTokenExpired(token) {
   }
 }
 
+function stripMarkdown(text) {
+  return text
+    .replace(/\*\*(.*?)\*\*/g, "$1")
+    .replace(/\*(.*?)\*/g, "$1")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/\|[^\n]+\|/g, "")
+    .replace(/^\s*[-*]\s+/gm, "• ")
+    .replace(/-{3,}/g, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 function appendMessage(role, text, sources = []) {
   const row = document.createElement("div");
   row.className = `message-row ${role}`;
 
   const bubble = document.createElement("div");
   bubble.className = "message-bubble";
-  bubble.textContent = text;
+  bubble.textContent = stripMarkdown(text);
 
   if (sources.length && role === "bot") {
     const meta = document.createElement("div");

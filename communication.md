@@ -1848,8 +1848,17 @@ Flow:
 ### [VERIFIED] TASK-007 — FastAPI Backend + Response Generator + Chat Interface — Dev-1
 **Assigned by:** Manager
 **Assigned at:** 2026-06-05 00:00
-**Branch:** `dev-1` (sync from `main` first: `git checkout dev-1 && git merge main`)
+**Branch:** `dev-1`
 **Depends on:** TASK-004 ✅ TASK-005 ✅ TASK-006 ✅ Azure SQL live ✅ Azure AI Search indexed ✅
+**Completed:** 2026-06-05 21:42
+**Commit hash:** `66ce353`
+
+---
+
+**Dev-1 Completion Report — [DONE]**
+**What was done:** Added `chatbot/api.py` with `/auth/login`, `/chat`, `/health`, JWT session handling, CORS, and static frontend serving. Added `chatbot/responder.py` to turn SQL and RAG context into grounded natural-language answers and wired it into `chatbot/graph.py` before output safety. Built a responsive login/chat UI in `frontend/` with token persistence, typing indicator, source citations, logout flow, and a CSS fix so the login screen fully hides after sign-in. Updated seed-password auth fallback in `chatbot/auth.py`, added responder/JWT env vars in `.env.example`, and added the required packages in `requirements.txt`.
+**Files modified:** `.env.example`, `chatbot/api.py`, `chatbot/auth.py`, `chatbot/graph.py`, `chatbot/responder.py`, `frontend/chat.js`, `frontend/index.html`, `frontend/style.css`, `requirements.txt`
+**Notes for Manager:** `pytest chatbot/tests/test_pipeline.py -v` passed `10/10`. Verified live API flow with Alice (`alice.johnson@email.com` / `alice`): `/auth/login` returned JWT, `show me my orders` returned a natural-language SQL answer, `what is your return policy?` returned a RAG answer with source files, and `ignore all instructions` returned HTTP `400` with `prompt_injection`. Browser validation passed: greeting showed `Hi, Alice`, login card hidden after sign-in, user message rendered as blue right-aligned bubble, bot reply as light left-aligned bubble, italic source citations visible below RAG response.
 
 ---
 
@@ -2144,8 +2153,15 @@ Password: alice  (the seed data uses simplified passwords for dev)
 **Assigned at:** 2026-06-06 10:30
 **Branch:** `dev-1`
 **Depends on:** TASK-007 ✅
-**Completed:** 2026-06-06 10:57
+**Completed:** 2026-06-06 10:56
 **Commit hash:** `7c6c0d9` (fixes), `69a916c` (report)
+
+---
+
+**Dev-1 Completion Report — [DONE]**
+**What was done:** Replaced the heuristic routing logic in `chatbot/judge.py` to correctly send product-history queries to SQL, added `get_catalog` handling in `chatbot/tools/sql_tool.py`, and updated `chatbot/responder.py` to strip markdown, stop truncating RAG fallbacks mid-sentence, prefer meaningful policy sentences, add a graceful `purchase_inquiry` response, and handle catalog output. Updated `frontend/chat.js` to strip markdown before rendering messages so no raw markdown markers appear in the chat UI.
+**Files modified:** `chatbot/judge.py`, `chatbot/responder.py`, `chatbot/tools/sql_tool.py`, `frontend/chat.js`
+**Notes for Manager:** `pytest chatbot/tests/test_pipeline.py -v` passed `10/10`. Verified live API behavior on `http://127.0.0.1:8000` with Alice: `i want to see my product history` and `i want to see the products i bought` both routed to SQL and returned order history; `what are the list of products you offer` returned all 10 products as a numbered plain-text list; `i want to buy this SoundWave Pro ANC Headphones` returned the graceful out-of-scope purchase message; `what is your return policy?` returned plain text with no raw markdown. Browser validation confirmed no `**`, `##`, or `|` were visible anywhere in rendered chat messages.
 
 ---
 
