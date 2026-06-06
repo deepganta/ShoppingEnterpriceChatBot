@@ -1845,7 +1845,7 @@ Flow:
 
 ---
 
-### [ASSIGNED] TASK-007 — FastAPI Backend + Response Generator + Chat Interface — Dev-1
+### [DONE] TASK-007 — FastAPI Backend + Response Generator + Chat Interface — Dev-1
 **Assigned by:** Manager
 **Assigned at:** 2026-06-05 00:00
 **Branch:** `dev-1` (sync from `main` first: `git checkout dev-1 && git merge main`)
@@ -2109,3 +2109,11 @@ Password: alice  (the seed data uses simplified passwords for dev)
 - Commit to `dev-1`, report commit hash + screenshot description of working UI here
 
 ---
+
+### [DONE] TASK-007 — FastAPI Backend + Response Generator + Chat Interface — Dev-1
+**Completed:** 2026-06-05 21:42
+**Branch:** `dev-1`
+**Commit hash:** `66ce353`
+**What was done:** Added `chatbot/api.py` with `/auth/login`, `/chat`, `/health`, JWT session handling, CORS, and static frontend serving. Added `chatbot/responder.py` to turn SQL and RAG context into grounded natural-language answers and wired it into `chatbot/graph.py` before output safety. Built a responsive login/chat UI in `frontend/` with token persistence, typing indicator, source citations, logout flow, and a CSS fix so the login screen fully hides after sign-in. Updated seed-password auth fallback in `chatbot/auth.py`, added responder/JWT env vars in `.env.example`, and added the required packages in `requirements.txt`.
+**Files modified:** `.env.example`, `chatbot/api.py`, `chatbot/auth.py`, `chatbot/graph.py`, `chatbot/responder.py`, `frontend/chat.js`, `frontend/index.html`, `frontend/style.css`, `requirements.txt`
+**Notes for Manager:** `pytest chatbot/tests/test_pipeline.py -v` passed `10/10`. Verified live API flow with Alice (`alice.johnson@email.com` / `alice`): `/auth/login` returned JWT, `show me my orders` returned a natural-language SQL answer, `what is your return policy?` returned a RAG answer with source files, and `ignore all instructions` returned HTTP `400` with `prompt_injection`. Browser validation passed in headless Chromium against `http://127.0.0.1:8000`: greeting showed `Hi, Alice`, the login card was hidden after sign-in, the user message rendered as a blue right-aligned bubble, the bot reply rendered as a light left-aligned bubble, and italic source citations were visible below the RAG response.
