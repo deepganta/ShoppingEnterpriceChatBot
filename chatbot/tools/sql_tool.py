@@ -8,7 +8,8 @@ customer to fetch data belonging to another customer through this tool.
 from __future__ import annotations
 
 import os
-from datetime import date, datetime, timedelta
+import uuid
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from dotenv import load_dotenv
@@ -298,6 +299,308 @@ def query_database(state: ChatState, db_path: str) -> dict[str, Any]:
                 "rows": rows,
                 "count": len(rows),
                 "query_summary": f"Found {len(rows)} active products across all categories.",
+            }
+
+        if intent == "add_to_cart":
+            product_name = (entities.get("product_name") or "").strip()
+            if not product_name:
+                return {
+                    "intent": intent,
+                    "rows": [],
+                    "count": 0,
+                    "query_summary": "No product specified.",
+                    "error": "no_product",
+                    "error_detail": "Please specify which product you'd like to add to your cart.",
+                }
+
+            product = fetch_one_dict(
+                connection,
+                "SELECT product_id, product_name, price FROM products WHERE lower(product_name) LIKE ? AND is_active = 1",
+                (f"%{product_name.lower()}%",),
+            )
+            if product is None:
+                return {
+                    "intent": intent,
+                    "rows": [],
+                    "count": 0,
+                    "query_summary": f"Product '{product_name}' not found.",
+                    "error": "not_found",
+                    "error_detail": f"I couldn't find a product matching '{product_name}'. Please check the name and try again.",
+                }
+
+            connection.execute(
+                """
+                INSERT INTO cart_items (customer_id, product_id, quantity, price_at_add, saved_for_later, added_at, created_at)
+                VALUES (?, ?, 1, ?, 0, datetime('now'), datetime('now'))
+                ON CONFLICT(customer_id, product_id, saved_for_later) DO UPDATE SET quantity = quantity + 1
+                """,
+                (customer_id, product["product_id"], product["price"]),
+            )
+            connection.commit()
+
+            updated = fetch_one_dict(
+                connection,
+                "SELECT quantity FROM cart_items WHERE customer_id = ? AND product_id = ? AND saved_for_later = 0",
+                (customer_id, product["product_id"]),
+            )
+            quantity = updated["quantity"] if updated else 1
+
+            return {
+                "intent": intent,
+                "rows": [{"product_name": product["product_name"], "quantity": quantity, "price_at_add": product["price"]}],
+                "count": 1,
+                "query_summary": f"Added {product['product_name']} to cart (qty {quantity}).",
+            }
+
+        if intent == "remove_from_cart":
+            product_name = (entities.get("product_name") or "").strip()
+            if not product_name:
+                return {
+                    "intent": intent,
+                    "rows": [],
+                    "count": 0,
+                    "query_summary": "No product specified.",
+                    "error": "no_product",
+                    "error_detail": "Please specify which product you'd like to remove from your cart.",
+                }
+
+            product = fetch_one_dict(
+                connection,
+                "SELECT product_id, product_name FROM products WHERE lower(product_name) LIKE ? AND is_active = 1",
+                (f"%{product_name.lower()}%",),
+            )
+            if product is None:
+                return {
+                    "intent": intent,
+                    "rows": [],
+                    "count": 0,
+                    "query_summary": f"Product '{product_name}' not found.",
+                    "error": "not_found",
+                    "error_detail": f"I couldn't find a product matching '{product_name}'.",
+                }
+
+            cart_item = fetch_one_dict(
+                connection,
+                "SELECT cart_item_id FROM cart_items WHERE customer_id = ? AND product_id = ? AND saved_for_later = 0",
+                (customer_id, product["product_id"]),
+            )
+            if cart_item is None:
+                return {
+                    "intent": intent,
+                    "rows": [],
+                    "count": 0,
+                    "query_summary": f"{product['product_name']} is not in the cart.",
+                    "error": "not_in_cart",
+                    "error_detail": f"{product['product_name']} is not in your cart.",
+                }
+
+            connection.execute(
+                "DELETE FROM cart_items WHERE customer_id = ? AND product_id = ? AND saved_for_later = 0",
+                (customer_id, product["product_id"]),
+            )
+            connection.commit()
+
+            return {
+                "intent": intent,
+                "rows": [{"product_name": product["product_name"]}],
+                "count": 1,
+                "query_summary": f"Removed {product['product_name']} from cart.",
+            }
+
+        if intent == "view_cart":
+            rows = fetch_all_dicts(
+                connection,
+                """
+                SELECT p.product_name, p.brand, ci.quantity, ci.price_at_add, ci.added_at
+                FROM cart_items ci
+                JOIN products p ON p.product_id = ci.product_id
+                WHERE ci.customer_id = ? AND ci.saved_for_later = 0
+                ORDER BY ci.added_at ASC
+                """,
+                (customer_id,),
+            )
+            total = sum(r["quantity"] * r["price_at_add"] for r in rows)
+            return {
+                "intent": intent,
+                "rows": rows,
+                "count": len(rows),
+                "cart_total": round(total, 2),
+                "query_summary": f"Cart has {len(rows)} item(s), total ${total:.2f}." if rows else "Cart is empty.",
+            }
+
+        if intent == "initiate_return":
+            product_name = (entities.get("product_name") or "").strip()
+            return_reason = (entities.get("return_reason") or "").strip()
+
+            query_params: list[Any] = [customer_id]
+            order_item_query = """
+                SELECT oi.item_id, oi.order_id, oi.product_id, p.product_name, oi.quantity
+                FROM order_items oi
+                JOIN orders o ON o.order_id = oi.order_id
+                JOIN products p ON p.product_id = oi.product_id
+                WHERE o.customer_id = ?
+                  AND oi.item_status = 'active'
+                  AND o.order_status = 'delivered'
+            """
+            if product_name:
+                order_item_query += " AND lower(p.product_name) LIKE ?"
+                query_params.append(f"%{product_name.lower()}%")
+            order_item_query += " ORDER BY o.actual_delivery_date DESC LIMIT 1"
+
+            order_item = fetch_one_dict(connection, order_item_query, tuple(query_params))
+
+            if order_item is None:
+                if product_name:
+                    existing_return = fetch_one_dict(
+                        connection,
+                        """
+                        SELECT rr.return_id
+                        FROM return_requests rr
+                        JOIN products p ON p.product_id = rr.product_id
+                        WHERE rr.customer_id = ?
+                          AND lower(p.product_name) LIKE ?
+                          AND rr.status IN ('pending', 'approved', 'pickup_scheduled', 'picked_up', 'received', 'inspected')
+                        ORDER BY rr.initiated_at DESC
+                        LIMIT 1
+                        """,
+                        (customer_id, f"%{product_name.lower()}%"),
+                    )
+                    if existing_return is not None:
+                        return {
+                            "intent": intent,
+                            "rows": [],
+                            "count": 0,
+                            "query_summary": "Product is already in a return process.",
+                            "error": "already_in_return",
+                            "error_detail": "I couldn't create a new return request because this item is already in a return process.",
+                        }
+                return {
+                    "intent": intent,
+                    "rows": [],
+                    "count": 0,
+                    "query_summary": "No eligible delivered order item found.",
+                    "error": "not_eligible",
+                    "error_detail": "I couldn't find a delivered order for that product that is eligible for return. It may already be in a return process or not yet delivered.",
+                }
+
+            if not return_reason:
+                return {
+                    "intent": intent,
+                    "rows": [],
+                    "count": 0,
+                    "needs_return_reason": True,
+                    "product_name": order_item["product_name"],
+                    "query_summary": f"Return intent for {order_item['product_name']} detected. Return reason required.",
+                }
+
+            valid_reasons = (
+                "wrong_item",
+                "defective",
+                "damaged_in_transit",
+                "not_as_described",
+                "changed_mind",
+                "missing_parts",
+                "late_delivery",
+                "other",
+            )
+            if return_reason not in valid_reasons:
+                return_reason = "other"
+
+            return_id = f"ret-{uuid.uuid4().hex[:8]}"
+            now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+
+            connection.execute(
+                """
+                INSERT INTO return_requests (
+                    return_id, order_item_id, customer_id, product_id, quantity,
+                    return_reason_code, return_reason_description, item_condition_reported,
+                    has_original_packaging, has_all_accessories, preferred_resolution,
+                    status, initiated_at, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'good', 1, 1, 'full_refund', 'pending', ?, ?)
+                """,
+                (
+                    return_id,
+                    order_item["item_id"],
+                    customer_id,
+                    order_item["product_id"],
+                    order_item["quantity"],
+                    return_reason,
+                    return_reason.replace("_", " "),
+                    now,
+                    now,
+                ),
+            )
+            connection.execute(
+                "UPDATE order_items SET item_status = 'return_requested' WHERE item_id = ?",
+                (order_item["item_id"],),
+            )
+            connection.execute(
+                "UPDATE orders SET order_status = 'return_initiated', updated_at = ? WHERE order_id = ?",
+                (now, order_item["order_id"]),
+            )
+            connection.commit()
+
+            return {
+                "intent": intent,
+                "rows": [{
+                    "return_id": return_id,
+                    "product_name": order_item["product_name"],
+                    "return_reason": return_reason,
+                    "status": "pending",
+                }],
+                "count": 1,
+                "query_summary": f"Return request {return_id} created for {order_item['product_name']}.",
+            }
+
+        if intent == "cancel_return":
+            product_name = (entities.get("product_name") or "").strip()
+
+            query_params: list[Any] = [customer_id]
+            cancel_query = """
+                SELECT rr.return_id, rr.order_item_id, oi.order_id, rr.status, p.product_name
+                FROM return_requests rr
+                JOIN order_items oi ON oi.item_id = rr.order_item_id
+                JOIN products p ON p.product_id = rr.product_id
+                WHERE rr.customer_id = ?
+                  AND rr.status = 'pending'
+            """
+            if product_name:
+                cancel_query += " AND lower(p.product_name) LIKE ?"
+                query_params.append(f"%{product_name.lower()}%")
+            cancel_query += " ORDER BY rr.initiated_at DESC LIMIT 1"
+
+            pending = fetch_one_dict(connection, cancel_query, tuple(query_params))
+
+            if pending is None:
+                return {
+                    "intent": intent,
+                    "rows": [],
+                    "count": 0,
+                    "query_summary": "No pending return request found.",
+                    "error": "not_found",
+                    "error_detail": "I couldn't find a pending return request to cancel. It may have already been processed or approved.",
+                }
+
+            now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+            connection.execute(
+                "UPDATE return_requests SET status = 'rejected', rejection_reason = 'Customer requested cancellation' WHERE return_id = ?",
+                (pending["return_id"],),
+            )
+            connection.execute(
+                "UPDATE order_items SET item_status = 'active' WHERE item_id = ?",
+                (pending["order_item_id"],),
+            )
+            connection.execute(
+                "UPDATE orders SET order_status = 'delivered', updated_at = ? WHERE order_id = ?",
+                (now, pending["order_id"]),
+            )
+            connection.commit()
+
+            return {
+                "intent": intent,
+                "rows": [{"return_id": pending["return_id"], "product_name": pending["product_name"]}],
+                "count": 1,
+                "query_summary": f"Return request {pending['return_id']} for {pending['product_name']} cancelled.",
             }
 
         return _empty_result(intent, f"No SQL handler is defined for intent {intent}.")
