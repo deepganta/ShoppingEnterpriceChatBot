@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>A to Z Shopping Services Support</title>
+    <link rel="stylesheet" href="/static/style.css" />
+  </head>
+  <body>
+    <main class="app-shell">
+      <section id="login-screen" class="screen card">
+        <div class="brand-block">
+          <p class="eyebrow">Customer Support</p>
+          <h1>A to Z Shopping Services</h1>
+          <p class="subtext">Sign in to check orders, returns, refunds, and policy questions.</p>
+        </div>
+        <form id="login-form" class="form-panel">
+          <label class="field">
+            <span>Email</span>
+            <input id="email" type="email" autocomplete="email" placeholder="alice.johnson@email.com" required />
+          </label>
+          <label class="field">
+            <span>Password</span>
+            <input id="password" type="password" autocomplete="current-password" placeholder="alice" required />
+          </label>
+          <button type="submit" class="primary-button">Sign In</button>
+          <p id="login-error" class="error-text" role="alert"></p>
+        </form>
+      </section>
+
+      <section id="chat-screen" class="screen chat-layout hidden" aria-hidden="true">
+        <header class="chat-header card">
+          <div>
+            <p class="eyebrow">A to Z Shopping Services</p>
+            <h2>Customer Support Assistant</h2>
+          </div>
+          <div class="header-actions">
+            <p id="greeting" class="greeting">Hi</p>
+            <button id="logout-button" class="secondary-button" type="button">Logout</button>
+          </div>
+        </header>
+
+        <section class="chat-panel card">
+          <div id="messages" class="messages" aria-live="polite"></div>
+          <form id="chat-form" class="composer">
+            <input id="message-input" type="text" placeholder="Type a message..." maxlength="4000" autocomplete="off" />
+            <button type="submit" class="primary-button">Send</button>
+          </form>
+        </section>
+      </section>
+    </main>
+
+    <script src="/static/chat.js" defer></script>
+  </body>
+</html>

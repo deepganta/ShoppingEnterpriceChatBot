@@ -12,6 +12,7 @@ from langgraph.graph import END, StateGraph
 
 from chatbot.auth import load_customer_context
 from chatbot.judge import route_message
+from chatbot.responder import generate_response
 from chatbot.safety import ContentSafetyChecker, output_safety_node
 from chatbot.sanitizer import sanitize_input
 from chatbot.state import ChatState
@@ -28,10 +29,10 @@ def build_graph(db_path: str) -> StateGraph:
           └─ pass     → auth_guard_node
                            ├─ unauthenticated → END
                            └─ authenticated   → judge_node
-                                                   ├─ sql    → sql_node   → output_safety → END
-                                                   ├─ rag    → rag_node   → output_safety → END
-                                                   ├─ both   → both_tools → output_safety → END
-                                                   └─ unknown→ rag_node   → output_safety → END
+                                                   ├─ sql    → sql_node   → responder → output_safety → END
+                                                   ├─ rag    → rag_node   → responder → output_safety → END
+                                                   ├─ both   → both_tools → responder → output_safety → END
+                                                   └─ unknown→ rag_node   → responder → output_safety → END
 
     Args:
         db_path: Path to the SQLite fallback database.
@@ -140,6 +141,10 @@ def build_graph(db_path: str) -> StateGraph:
         )
         return {**state, "sql_result": sql_result, "rag_chunks": rag_chunks}
 
+    async def responder_node(state: ChatState) -> ChatState:
+        """Builds the grounded natural-language answer from tool outputs."""
+        return await generate_response(state)
+
     async def output_safety_wrapper(state: ChatState) -> ChatState:
         """Validates output via Azure Content Safety checks before returning it to the user."""
         return await output_safety_node(state, safety_checker=safety_checker)
@@ -151,6 +156,7 @@ def build_graph(db_path: str) -> StateGraph:
     graph.add_node("sql_tool", sql_node)
     graph.add_node("rag_tool", rag_node)
     graph.add_node("both_tools", both_tools_node)
+    graph.add_node("responder", responder_node)
     graph.add_node("output_safety", output_safety_wrapper)
 
     graph.set_entry_point("sanitizer")
@@ -176,9 +182,10 @@ def build_graph(db_path: str) -> StateGraph:
         },
     )
 
-    graph.add_edge("sql_tool", "output_safety")
-    graph.add_edge("rag_tool", "output_safety")
-    graph.add_edge("both_tools", "output_safety")
+    graph.add_edge("sql_tool", "responder")
+    graph.add_edge("rag_tool", "responder")
+    graph.add_edge("both_tools", "responder")
+    graph.add_edge("responder", "output_safety")
     graph.add_edge("output_safety", END)
 
     return graph.compile()
