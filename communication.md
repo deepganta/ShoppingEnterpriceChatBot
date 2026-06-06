@@ -77,6 +77,17 @@ main  ────────────────────────�
 **Assigned at:** 2026-06-06 10:00
 **Branch:** `dev-1`
 
+---
+
+**Dev-1 Completion Report — [DONE]**
+**Completed:** 2026-06-06 13:49
+**Commit hash:** `687e637`
+**What was done:** Added `conversation_history` to `ChatState`, extended the FastAPI `/chat` request/response payloads to accept and return history, and capped returned history to the last 10 messages. Updated the judge and responder to include recent conversation turns in LLM context, plus added history-aware local fallbacks so vague references like `it`, `this`, and `the delivered one` still resolve when Azure OpenAI is unavailable. Updated the frontend to maintain in-memory history, send it on every chat request, and reset it on login/logout/session expiry.
+**Files modified:** `chatbot/state.py`, `chatbot/api.py`, `chatbot/judge.py`, `chatbot/responder.py`, `frontend/chat.js`
+**Notes for Manager:** `pytest chatbot/tests/test_pipeline.py -v` passed `10/10`. Live API checks on `http://127.0.0.1:8000` passed the TASK-009 sequences: `tell me about the NovaStar X20` → `I want to return it` resolved to `NovaStar X20 Smartphone`; `what laptops do you have?` → `add this to my cart` routed to `purchase_inquiry`; `show me my orders` → `what about the delivered one?` resolved to the delivered `NovaStar X20 Smartphone`; fresh-login `I want to return it` asked which item; and a 12-turn loop kept `history` capped at 10 messages.
+
+---
+
 #### Problem
 
 The chatbot has no memory across turns. Every message is sent to the pipeline as a standalone request with no knowledge of prior conversation. This means:

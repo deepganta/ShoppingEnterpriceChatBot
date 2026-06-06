@@ -87,6 +87,7 @@ class LoginResponse(BaseModel):
 
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
+    history: list[dict[str, str]] = Field(default_factory=list)
 
 
 class ChatResponse(BaseModel):
@@ -94,6 +95,7 @@ class ChatResponse(BaseModel):
     route: str
     intent: str
     sources: list[str]
+    history: list[dict[str, str]]
 
 
 def create_access_token(customer_id: str) -> str:
@@ -152,7 +154,11 @@ async def login(payload: LoginRequest) -> LoginResponse:
 
 @app.post("/chat", response_model=ChatResponse)
 async def chat(payload: ChatRequest, customer_id: Annotated[str, Depends(get_customer_id)]) -> ChatResponse:
-    state = await PIPELINE.ainvoke({"raw_message": payload.message, "customer_id": customer_id})
+    state = await PIPELINE.ainvoke({
+        "raw_message": payload.message,
+        "customer_id": customer_id,
+        "conversation_history": payload.history,
+    })
 
     if state.get("sanitization_status") == "blocked":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=state.get("sanitization_block_reason", "blocked"))
@@ -161,10 +167,16 @@ async def chat(payload: ChatRequest, customer_id: Annotated[str, Depends(get_cus
 
     rag_chunks = state.get("rag_chunks") or []
     sources = list(dict.fromkeys(chunk.get("source_file", "") for chunk in rag_chunks if chunk.get("source_file")))
+    bot_reply = state.get("generated_response") or "I'm sorry, I couldn't generate a response."
+    updated_history = list(payload.history)
+    updated_history.append({"role": "user", "content": payload.message})
+    updated_history.append({"role": "assistant", "content": bot_reply})
+    updated_history = updated_history[-10:]
 
     return ChatResponse(
-        response=state.get("generated_response") or "I'm sorry, I couldn't generate a response.",
+        response=bot_reply,
         route=state.get("route", "unknown"),
         intent=state.get("intent", "unknown"),
         sources=sources,
+        history=updated_history,
     )

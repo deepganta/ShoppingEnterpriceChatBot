@@ -6,7 +6,7 @@ import re
 from typing import Any
 
 from dotenv import load_dotenv
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_openai import AzureChatOpenAI
 
 from chatbot.state import ChatState
@@ -167,11 +167,26 @@ def _first_rag_sentence(
     return None
 
 
+def _needs_item_clarification(state: ChatState) -> bool:
+    message = (state.get("sanitized_message") or state.get("raw_message") or "").lower()
+    entities = state.get("entities") or {}
+    history = state.get("conversation_history") or []
+    vague_tokens = (" it ", " this ", " that ", " this product ", " that product ", " this one ", " that one ")
+    return (
+        state.get("intent") == "check_return_eligibility"
+        and not history
+        and not entities.get("product_name")
+        and not entities.get("order_id")
+        and any(token in f" {message} " for token in vague_tokens)
+    )
+
+
 def _fallback_response(state: ChatState) -> str:
     first_name = (state.get("customer_context") or {}).get("first_name", "there")
     sql_result = state.get("sql_result") or {}
     rag_chunks = state.get("rag_chunks") or []
     intent = state.get("intent")
+    entities = state.get("entities") or {}
 
     if intent == "purchase_inquiry":
         return (
@@ -182,7 +197,13 @@ def _fallback_response(state: ChatState) -> str:
         )
 
     if intent == "get_orders" and sql_result.get("rows"):
-        rows = sql_result["rows"][:3]
+        rows = sql_result["rows"]
+        entity_product = (entities.get("product_name") or "").lower()
+        if entity_product:
+            matching_rows = [row for row in rows if row.get("product_name", "").lower() == entity_product]
+            if matching_rows:
+                rows = matching_rows
+        rows = rows[:3]
         orders = "; ".join(
             f"{row['product_name']} ({row['order_status']}, delivered {row.get('actual_delivery_date') or 'not yet delivered'})"
             for row in rows
@@ -196,6 +217,9 @@ def _fallback_response(state: ChatState) -> str:
             for i, row in enumerate(rows)
         )
         return f"Hi {first_name}! Here are all the products available on A to Z Shopping Services:\n\n{product_lines}"
+
+    if _needs_item_clarification(state):
+        return f"Hi {first_name}! I can help with that. Which item would you like to return?"
 
     if intent == "check_return_eligibility" and sql_result.get("rows"):
         row = sql_result["rows"][0]
@@ -232,6 +256,9 @@ async def generate_response(state: ChatState) -> ChatState:
     if state.get("error_message"):
         return {**state, "generated_response": state["error_message"]}
 
+    if _needs_item_clarification(state):
+        return {**state, "generated_response": _fallback_response(state)}
+
     first_name = (state.get("customer_context") or {}).get("first_name", "Customer")
     sql_context = _format_sql_context(state.get("sql_result"))
     rag_context = _format_rag_context(state.get("rag_chunks"))
@@ -241,15 +268,27 @@ async def generate_response(state: ChatState) -> ChatState:
         return {**state, "generated_response": _fallback_response(state)}
 
     llm = _build_llm()
-    prompt = (
+    history = state.get("conversation_history") or []
+    messages: list[Any] = [SystemMessage(content=SYSTEM_PROMPT)]
+
+    for turn in history[-10:]:
+        role = turn.get("role", "user")
+        content = turn.get("content", "")
+        if role == "user":
+            messages.append(HumanMessage(content=content))
+        else:
+            messages.append(AIMessage(content=content))
+
+    current_turn_prompt = (
         f"Customer first name: {first_name}\n"
         f"Customer message: {customer_message}\n\n"
         f"SQL context:\n{sql_context}\n\n"
         f"Policy context:\n{rag_context}"
     )
+    messages.append(HumanMessage(content=current_turn_prompt))
 
     try:
-        response = await llm.ainvoke([SystemMessage(content=SYSTEM_PROMPT), HumanMessage(content=prompt)])
+        response = await llm.ainvoke(messages)
         content = str(response.content).strip()
         if not content:
             content = _fallback_response(state)
