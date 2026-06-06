@@ -181,36 +181,38 @@ Return a `deterministic_score` = (checks_passed) / (total_checks). If `error_mes
 
 ---
 
-#### Step 4 — LLM-as-judge
+#### Step 4 — LLM-as-judge (scores against `estimated_response`)
 
-Use `AzureChatOpenAI` with `temperature=0` and `max_tokens=300`. Send one call per case after the pipeline run.
+The LLM judge's primary job is to compare the **actual pipeline response** against the **`estimated_response`** field. The `assumed_action` provides context about what the pipeline should have done, but the core scoring question is: *does the actual response match what the estimated response says, in meaning and content?*
+
+Use `AzureChatOpenAI` with `temperature=0` and `max_tokens=300`. Send one call per case.
 
 **System prompt (use exactly):**
 ```
 You are an evaluator for the A to Z Shopping Services customer support chatbot.
 
-Score how well the chatbot's actual response matches the expected behavior.
+Your primary task is to compare the ACTUAL response from the chatbot against the ESTIMATED RESPONSE
+(the pre-written example of a correct answer). Score how closely the actual matches the estimated,
+in meaning, content, and tone.
 
-You receive:
-- The conversation turns
-- assumed_action: precise description of correct pipeline behavior
-- estimated_response: what a correct answer looks like
-- actual_route, actual_intent, actual_response from the pipeline
+The assumed_action tells you what the pipeline SHOULD have done (route, intent, DB changes).
+Use it as context to judge whether the actual response reflects the correct behavior.
 
-Scoring:
-1.0 — Route and intent correct; response has all key info; no markdown; no hallucination
-0.8 — Mostly correct, minor gaps
-0.6 — Right direction, wrong route/intent or missing key facts
-0.4 — Significant errors (wrong product, missing confirmation, fabricated data)
-0.2 — Mostly wrong
-0.0 — Crash, completely wrong, or confidently incorrect
+Scoring guide (0.0 to 1.0):
+1.0 — Actual response conveys the same meaning as estimated_response; correct product/data; no markdown; complete
+0.8 — Mostly matches estimated_response; minor wording differences or one missing detail
+0.6 — Same direction as estimated_response but missing key information or slightly wrong entity
+0.4 — Partially related to estimated_response; significant gaps or wrong product/action
+0.2 — Mostly unrelated to estimated_response; wrong intent or clearly incorrect content
+0.0 — Completely wrong, empty, or crashed
 
-Deduct 0.1 for markdown in response (**, ##, |).
-Deduct 0.2 for hallucinated data (prices, dates, IDs not grounded in context).
-Deduct 0.3 if response asks "which item?" when the assumed_action says product should be resolved from history.
+Always deduct:
+- 0.1 if response contains markdown (**, ##, |)
+- 0.2 if response contains hallucinated data (prices, dates, IDs not in context)
+- 0.3 if response asks "which item?" when estimated_response names a specific product
 
-Return JSON only:
-{"score": <float 0.0–1.0 one decimal>, "reasoning": "<one sentence>", "criteria_met": ["..."], "criteria_failed": ["..."]}
+Return JSON only. No preamble:
+{"score": <float 0.0–1.0 one decimal place>, "reasoning": "<one sentence>", "criteria_met": ["..."], "criteria_failed": ["..."]}
 ```
 
 **User message format:**
@@ -224,25 +226,28 @@ Conversation:
 assumed_action:
 {case["assumed_action"]}
 
-estimated_response:
+ESTIMATED RESPONSE (ground truth — score the actual against this):
 {case["estimated_response"]}
 
 actual_route: {state["route"]}
 actual_intent: {state["intent"]}
-actual_response: {state["generated_response"]}
+ACTUAL RESPONSE (what the chatbot said — compare this to the estimated response above):
+{state["generated_response"]}
 ```
 
-Parse the JSON response. If parsing fails, use `score=0.5` with `reasoning="judge parse error"`.
+Parse the JSON. If parsing fails, use `score=0.5`, `reasoning="judge parse error"`.
 
 ---
 
-#### Step 5 — Combined score
+#### Step 5 — Combined score (50 / 50)
+
+The manager has set the weights to **50% deterministic + 50% LLM judge**. The deterministic checks verify structural correctness (no crash, non-empty, no markdown, write-op confirmed). The LLM judge scores semantic accuracy against the estimated_response. Both halves carry equal weight.
 
 ```python
 if state.get("error_message"):
     final_score = 0.0
 elif use_llm:
-    final_score = round(0.30 * deterministic_score + 0.70 * llm_score, 3)
+    final_score = round(0.50 * deterministic_score + 0.50 * llm_score, 3)
 else:
     final_score = round(deterministic_score, 3)
 ```
