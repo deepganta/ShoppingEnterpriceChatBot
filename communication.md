@@ -72,6 +72,322 @@ main  ────────────────────────�
 
 ---
 
+### [VERIFIED] TASK-009 — Conversation Memory (Multi-Turn Context) — Dev-1
+**Assigned by:** Manager
+**Assigned at:** 2026-06-06 10:00
+**Branch:** `dev-1`
+
+#### Problem
+
+The chatbot has no memory across turns. Every message is sent to the pipeline as a standalone request with no knowledge of prior conversation. This means:
+
+- Pronouns and references ("it", "this", "that product") are not resolved — the LLM has no idea what the user was just talking about.
+- After the user discusses a product, saying "add this to my cart" or "I want to return it" fails because the pipeline sees only those isolated words.
+- The judge routes "it" incorrectly because it lacks context.
+
+This was demonstrated in a live test session by the user. Example failures:
+- User: "NovaStar X20 Smartphone — $865.99 — Delivered" → "I want to return it" → Bot asked "what item?" even though the context was clear.
+- User: "TechBook Pro 15 Laptop" → "add this to my cart" → Bot asked "which product?" even though they had just named it.
+
+#### Root Cause
+
+The pipeline builds state fresh on every call with only `raw_message` + `customer_id` (see `chatbot/api.py` line 155). There is no `conversation_history` field in `ChatState`. The judge LLM and the responder LLM both receive only the current message — prior turns are never passed.
+
+#### Fix — 5 files to change
+
+---
+
+**File 1: `chatbot/state.py`**
+
+Add one new field at the bottom of `ChatState`:
+
+```python
+# Prior conversation turns. Each entry: {"role": "user"|"assistant", "content": "..."}
+# Set by: api.py on each request. Read by: judge_node, responder_node.
+conversation_history: list[dict[str, str]]
+```
+
+---
+
+**File 2: `chatbot/api.py`**
+
+**2a — Update `ChatRequest`** to accept history from the frontend:
+
+```python
+class ChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+    history: list[dict[str, str]] = Field(default_factory=list)
+```
+
+**2b — Update `ChatResponse`** to echo back the updated history:
+
+```python
+class ChatResponse(BaseModel):
+    response: str
+    route: str
+    intent: str
+    sources: list[str]
+    history: list[dict[str, str]]
+```
+
+**2c — Update `/chat` endpoint** to pass history into the pipeline and return it updated:
+
+Replace the current `state = await PIPELINE.ainvoke(...)` block (lines 155–169) with:
+
+```python
+@app.post("/chat", response_model=ChatResponse)
+async def chat(payload: ChatRequest, customer_id: Annotated[str, Depends(get_customer_id)]) -> ChatResponse:
+    state = await PIPELINE.ainvoke({
+        "raw_message": payload.message,
+        "customer_id": customer_id,
+        "conversation_history": payload.history,
+    })
+
+    if state.get("sanitization_status") == "blocked":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=state.get("sanitization_block_reason", "blocked"))
+    if state.get("auth_status") == "unauthenticated":
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=state.get("error_message", "Please log in to continue."))
+
+    rag_chunks = state.get("rag_chunks") or []
+    sources = list(dict.fromkeys(chunk.get("source_file", "") for chunk in rag_chunks if chunk.get("source_file")))
+
+    bot_reply = state.get("generated_response") or "I'm sorry, I couldn't generate a response."
+
+    # Append this turn to history so the frontend can pass it back on the next request
+    updated_history = list(payload.history)
+    updated_history.append({"role": "user", "content": payload.message})
+    updated_history.append({"role": "assistant", "content": bot_reply})
+
+    return ChatResponse(
+        response=bot_reply,
+        route=state.get("route", "unknown"),
+        intent=state.get("intent", "unknown"),
+        sources=sources,
+        history=updated_history,
+    )
+```
+
+---
+
+**File 3: `chatbot/judge.py`**
+
+The judge LLM needs conversation history to resolve references. Change `_invoke_llm()` to pass history as context.
+
+Add this import at the top (it is already imported from langchain_core.messages but `AIMessage` may be missing):
+
+```python
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+```
+
+Replace `_invoke_llm(message: str)` with `_invoke_llm(message: str, history: list[dict[str, str]] | None = None)`:
+
+```python
+async def _invoke_llm(message: str, history: list[dict[str, str]] | None = None) -> str | None:
+    """Invokes the Azure OpenAI LLM to classify the message. Returns None if unconfigured."""
+    if not _llm_is_configured():
+        return None
+    llm = _build_llm()
+
+    messages: list = [SystemMessage(content=SYSTEM_PROMPT)]
+
+    if history:
+        for turn in history[-10:]:  # last 5 user+assistant pairs = 10 messages
+            role = turn.get("role", "user")
+            content = turn.get("content", "")
+            if role == "user":
+                messages.append(HumanMessage(content=content))
+            else:
+                messages.append(AIMessage(content=content))
+
+    messages.append(HumanMessage(content=message))
+    response = await llm.ainvoke(messages)
+    return str(response.content)
+```
+
+Update `route_message()` to extract and pass history:
+
+```python
+async def route_message(state: ChatState) -> ChatState:
+    message = state.get("sanitized_message") or state.get("raw_message") or ""
+    history = state.get("conversation_history") or []
+    llm_payload = await _invoke_llm(message, history)
+    parsed = _parse_llm_payload(llm_payload or "")
+
+    if parsed is None:
+        parsed = _heuristic_route(message)
+
+    route = parsed.get("route", "rag")
+    if route not in {"sql", "rag", "both"}:
+        route = "rag"
+
+    return {
+        **state,
+        "route": route,
+        "intent": parsed.get("intent", "unknown"),
+        "entities": parsed.get("entities", _extract_entities(message)),
+    }
+```
+
+Also update the judge's `SYSTEM_PROMPT` to add one instruction about history:
+
+Add this line to the `SYSTEM_PROMPT` (after "Never answer the question yourself — only classify it."):
+
+```
+- When the customer uses a pronoun ("it", "this", "that") or a vague reference, resolve it from the conversation history above to determine the correct entity and intent.
+```
+
+---
+
+**File 4: `chatbot/responder.py`**
+
+The responder LLM needs history as actual LangChain message objects so GPT sees the full conversation thread.
+
+Add `AIMessage` to the existing langchain import:
+
+```python
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+```
+
+Replace the `generate_response()` function's LLM call block. Currently (lines 243–258):
+
+```python
+llm = _build_llm()
+prompt = (
+    f"Customer first name: {first_name}\n"
+    f"Customer message: {customer_message}\n\n"
+    f"SQL context:\n{sql_context}\n\n"
+    f"Policy context:\n{rag_context}"
+)
+
+try:
+    response = await llm.ainvoke([SystemMessage(content=SYSTEM_PROMPT), HumanMessage(content=prompt)])
+    ...
+```
+
+Replace with this — thread history before the final grounded context message:
+
+```python
+llm = _build_llm()
+history = state.get("conversation_history") or []
+
+messages: list = [SystemMessage(content=SYSTEM_PROMPT)]
+
+for turn in history[-10:]:  # last 5 pairs
+    role = turn.get("role", "user")
+    content = turn.get("content", "")
+    if role == "user":
+        messages.append(HumanMessage(content=content))
+    else:
+        messages.append(AIMessage(content=content))
+
+# The final message contains current turn context
+current_turn_prompt = (
+    f"Customer first name: {first_name}\n"
+    f"Customer message: {customer_message}\n\n"
+    f"SQL context:\n{sql_context}\n\n"
+    f"Policy context:\n{rag_context}"
+)
+messages.append(HumanMessage(content=current_turn_prompt))
+
+try:
+    response = await llm.ainvoke(messages)
+    content = str(response.content).strip()
+    if not content:
+        content = _fallback_response(state)
+    return {**state, "generated_response": content}
+except Exception:
+    return {**state, "generated_response": _fallback_response(state)}
+```
+
+---
+
+**File 5: `frontend/chat.js`**
+
+The frontend must maintain the history array across turns and send it with every `/chat` request.
+
+**5a — Add module-level history variable** (add after the `storageKeys` block, line 5):
+
+```javascript
+let conversationHistory = [];
+```
+
+**5b — Update `sendMessage()`** to include history in the request body:
+
+```javascript
+body: JSON.stringify({ message: text, history: conversationHistory }),
+```
+
+**5c — After a successful response, update history** from `payload.history`.
+
+In the `chatForm` event listener, replace:
+
+```javascript
+const payload = await sendMessage(text);
+removeTypingIndicator();
+appendBotMessage(payload.response, payload.sources || []);
+```
+
+With:
+
+```javascript
+const payload = await sendMessage(text);
+removeTypingIndicator();
+appendBotMessage(payload.response, payload.sources || []);
+if (payload.history) {
+    conversationHistory = payload.history;
+}
+```
+
+**5d — Reset history on logout**. In the `logoutButton` click handler, add:
+
+```javascript
+conversationHistory = [];
+```
+
+---
+
+#### Testing checklist — verify all of these before reporting done
+
+| Sequence | Expected behaviour |
+|----------|-------------------|
+| Ask "tell me about the NovaStar X20" → then "I want to return it" | Bot routes "return it" as check_return_eligibility for NovaStar X20, not ask "which item?" |
+| Ask "what laptops do you have?" → then "add this to my cart" | Bot routes as purchase_inquiry for TechBook Pro 15 and gives the purchase response |
+| Ask about orders → then "what about the delivered one?" | Bot resolves "the delivered one" from prior turn context |
+| Fresh login with no history, first message = "I want to return it" | Bot asks which item (no context yet — correct fallback) |
+| 10+ turn conversation | No errors, no token overflows — history is capped at last 10 messages |
+
+Run: `pytest chatbot/tests/test_pipeline.py -v` — must still pass 10/10.
+
+#### Done Criteria for TASK-009
+- `conversation_history` flows through all 5 files as specified
+- Judge LLM and responder LLM both receive prior turns
+- Frontend maintains history, sends it with every request, and resets on logout
+- Reference resolution works: "it", "this", "that product" resolve correctly based on context
+- `pytest chatbot/tests/test_pipeline.py -v` passes 10/10
+- Commit to `dev-1`, report commit hash here
+
+---
+
+**Manager Review — [VERIFIED]**
+**Reviewed at:** 2026-06-06 14:00
+**Reviewed by:** Manager
+
+**Passed checks:**
+
+- `chatbot/state.py` — `conversation_history: list[dict[str, str]]` added correctly with proper comment. ✅
+- `chatbot/api.py` — `ChatRequest.history` and `ChatResponse.history` present. Pipeline receives `conversation_history`. New turn appended and returned. History capped at last 10 messages (`[-10:]`) as specced. ✅
+- `chatbot/judge.py` — `AIMessage` imported. `SYSTEM_PROMPT` updated with pronoun resolution instruction. `_invoke_llm()` threads prior turns as message objects. Additional helpers (`_product_from_history`, `_delivered_product_from_history`, `_order_id_from_history`) give the heuristic fallback reference-resolution capability when the LLM is offline — good defensive addition beyond spec. `route_message()` extracts and passes history correctly. ✅
+- `chatbot/responder.py` — `AIMessage` imported. History threaded as `HumanMessage`/`AIMessage` into the LLM call. `_needs_item_clarification()` guard correctly handles cold-start "return it" with no context. ✅
+- `frontend/chat.js` — `conversationHistory` module-level variable initialized to `[]`. Reset on login, logout, and 401 session expiry. Sent with every `/chat` request. Updated from `payload.history` after response. ✅
+- `pytest chatbot/tests/test_pipeline.py -v` — 10/10 passed. ✅
+
+**Minor note:**
+The `try/except TypeError` block wrapping `_invoke_llm(message, history)` in `route_message()` is unnecessary — since we own the function and the new signature always accepts two arguments. Harmless, but can be cleaned up. Not a blocker.
+
+**Decision: APPROVED — merging to `main`.**
+
+---
+
 ### [VERIFIED] TASK-001 — Production-Grade Database Schema & Seed Data — Dev-1
 **Assigned by:** Manager
 **Assigned at:** 2026-06-01 00:00
