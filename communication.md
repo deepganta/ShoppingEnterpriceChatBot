@@ -72,6 +72,16 @@ main  ────────────────────────�
 
 ---
 
+### [DONE] TASK-012 — LLM Evaluator Agent — Dev-1
+**Completed:** 2026-06-06 17:36
+**Branch:** `dev-1`
+**Commit hash:** `197005c`
+**What was done:** Created `chatbot/tests/evaluate.py` as a runnable evaluator that imports `TEST_CASES`, builds the real LangGraph pipeline once, resets the seed database before each case for isolation, executes every turn with conversation history chaining, scores deterministic checks on every case, optionally scores responses with an Azure OpenAI LLM judge against `estimated_response`, and prints per-case, grouped, and overall report summaries. Added CLI support for full runs, filtered case IDs, and `--no-llm`, with automatic fallback to deterministic-only mode when Azure OpenAI is not fully configured.
+**Files modified:** `chatbot/tests/evaluate.py`, `communication.md`
+**Notes for Manager:** `python -m chatbot.tests.evaluate --no-llm` ran all 30 cases, printed the required report, and exited `0`. `python -m chatbot.tests.evaluate --cases TC-01,TC-27` also ran successfully and auto-fell back to deterministic-only mode because Azure OpenAI is not configured in this environment. `pytest chatbot/tests/test_pipeline.py -v` still passed `10/10`. The current pipeline scored `29/30` in deterministic-only mode; the one failing case was `TC-24`, where the existing chatbot behavior returned `Hi Alice! Brand: CyberStudios  Category: Gaming` instead of a cart-update confirmation. The evaluator is working correctly and surfaced that underlying pipeline issue rather than causing it.
+
+---
+
 ### [ASSIGNED] TASK-012 — LLM Evaluator Agent — Dev-1
 **Assigned by:** Manager
 **Assigned at:** 2026-06-06
