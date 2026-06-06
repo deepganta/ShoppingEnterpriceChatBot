@@ -128,6 +128,8 @@ aiohttp>=3.9.0
 # In production, secrets come from Azure Key Vault — dotenv is dev-only
 # -----------------------------------------------------------------------------
 python-dotenv>=1.0.0
+PyJWT>=2.8.0
+python-multipart>=0.0.9
 
 # -----------------------------------------------------------------------------
 # Resilience & Retry Logic

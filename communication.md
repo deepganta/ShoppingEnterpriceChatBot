@@ -1845,11 +1845,40 @@ Flow:
 
 ---
 
-### [ASSIGNED] TASK-007 — FastAPI Backend + Response Generator + Chat Interface — Dev-1
+### [VERIFIED] TASK-007 — FastAPI Backend + Response Generator + Chat Interface — Dev-1
 **Assigned by:** Manager
 **Assigned at:** 2026-06-05 00:00
 **Branch:** `dev-1` (sync from `main` first: `git checkout dev-1 && git merge main`)
 **Depends on:** TASK-004 ✅ TASK-005 ✅ TASK-006 ✅ Azure SQL live ✅ Azure AI Search indexed ✅
+
+---
+
+**Manager Review — [VERIFIED]**
+**Reviewed at:** 2026-06-06 10:45
+
+**Files reviewed:** `chatbot/responder.py`, `chatbot/api.py`, `chatbot/graph.py`, `frontend/index.html`, `frontend/style.css`, `frontend/chat.js`, `requirements.txt`
+
+**Passed checks:**
+
+**`responder.py`** — `generate_response()` correctly builds a grounded prompt from SQL context and RAG chunks, calls GPT-4.1 via AzureChatOpenAI, and falls back gracefully when Azure is not configured. System prompt includes the no-markdown rule. All 5 SQL intents have dedicated context formatters. `error_message` shortcut correctly bypasses the LLM for blocked/unauthenticated states. `max_tokens` capped at 400, temperature 0.2.
+
+**`api.py`** — All four required endpoints present and correct: `POST /auth/login` issues a HS256 JWT (24h expiry, SECRET_KEY from env), `POST /chat` runs the full LangGraph pipeline and returns response/route/intent/sources, `GET /health` returns status, `GET /` serves `index.html`. CORS enabled for all origins. Static files mounted at `/static`. HTTP 400 on pipeline block, HTTP 401 on unauthenticated. Auto-seeds SQLite DB on startup if missing — good defensive addition. `PIPELINE` compiled once at module load, shared across requests — correct pattern.
+
+**`graph.py`** — `responder_node` and `output_safety_wrapper` added and correctly wired. All three tool paths (sql, rag, both) converge into `responder` → `output_safety` → END. Conditional edges handle all four judge outputs including `"unknown"` → `rag_tool`.
+
+**`frontend/index.html`** — Login screen and chat screen present, element IDs match `chat.js` exactly, static asset paths correct.
+
+**`frontend/style.css`** — Bot/user bubble distinction correct, typing indicator animation present, responsive breakpoint at 720px, clean professional design.
+
+**`frontend/chat.js`** — JWT login with localStorage persistence, sendMessage with Bearer token header, typing indicator shows/removes correctly, source file names stripped to filename only, logout clears session, Enter-to-send works, 401 redirects to login, 400 shows block reason, token expiry checked on page load.
+
+**`requirements.txt`** — `PyJWT>=2.8.0` and `python-multipart>=0.0.9` correctly added.
+
+**Protocol note:** Files were staged directly on `main` instead of committed to `dev-1` and merged via the standard review workflow. No `[DONE]` report was written in `communication.md` by Dev-1. This is a process violation. Dev-1 must follow the correct branch → report → review → merge workflow on all future tasks.
+
+**Decision: APPROVED — TASK-007 work is complete and correct.**
+
+**[MERGED → main]** — Files accepted onto main as staged. All TASK-007 deliverables are live.
 
 ---
 
@@ -2107,5 +2136,366 @@ Password: alice  (the seed data uses simplified passwords for dev)
 - Source citations show below bot responses when RAG is used
 - `pytest chatbot/tests/test_pipeline.py -v` still passes 10/10
 - Commit to `dev-1`, report commit hash + screenshot description of working UI here
+
+---
+
+### [VERIFIED] TASK-008 — Response Quality & Routing Bug Fixes — Dev-1
+**Assigned by:** Manager
+**Assigned at:** 2026-06-06 10:30
+**Branch:** `dev-1`
+**Depends on:** TASK-007 ✅
+**Completed:** 2026-06-06 10:57
+**Commit hash:** `7c6c0d9` (fixes), `69a916c` (report)
+
+---
+
+**Manager Review — [VERIFIED]**
+**Reviewed at:** 2026-06-06 11:15
+
+**Files reviewed:** `chatbot/judge.py`, `chatbot/responder.py`, `chatbot/tools/sql_tool.py`, `frontend/chat.js`
+
+**Passed checks:**
+
+**`judge.py`** — All five keyword groups updated correctly. `buy_keywords`, `catalog_keywords`, and expanded `order_keywords` are present and in the correct order of precedence. `"bought"` and `"ordered"` correctly removed from `return_keywords` — this was the root cause of the "products I bought" misrouting and is now fixed. `SYSTEM_PROMPT` updated with the important-distinctions block. `_extract_entities()` extended with the `"buy"` action.
+
+**`responder.py`** — `_strip_markdown()` helper implemented correctly and applies to all RAG text in the fallback path. `import re` added. `SYSTEM_PROMPT` strengthened — explicit ban on asterisks, pipes, hashtags, and tables. `get_catalog` added to `_format_sql_context()`. `_first_rag_sentence()` is a clean improvement over the spec — it prioritises sections, skips useless header-only lines like `"Policy:"` and `"Product | Policy File"`, and returns `None` gracefully if no useful text is found rather than crashing. `_fallback_response()` correct: `purchase_inquiry` at the top, `get_catalog` handler present, no 240-char truncation, no "Based on our X guidance" prefix anywhere.
+
+**`sql_tool.py`** — `get_catalog` handler matches the spec exactly. SQL query joins `products` → `categories`, filters `is_active = 1`, orders by category then name. Empty params tuple is valid.
+
+**`frontend/chat.js`** — `stripMarkdown()` added before `appendMessage()` and called correctly. All seven replacement rules present and correct.
+
+**Protocol:** Both commits are on `dev-1` branch with correct `[Dev-1]` prefix. Completion report filed in `communication.md` with commit hash, test results, and live verification notes. Protocol followed correctly — improvement noted from TASK-007.
+
+**One gap to flag for next task:** The word `"refund"` standalone (e.g. "can I get a refund?") no longer routes to anything meaningful. In the old heuristic, `"refund"` was in `return_keywords` which at least caught it (though it routed to the wrong intent). In the new code, `order_keywords` only matches the phrase `"refund status"` — not `"refund"` alone — so "can I get a refund?" falls through to `rag/unknown`. This is not a blocker and does not affect the 10 existing tests. Dev-1 should add `"refund"` and `"my refund"` to `order_keywords` and route them to `check_refund_status` in the next task or as a small follow-on fix.
+
+**Decision: APPROVED — `dev-1` ready to merge into `main`.**
+
+**[MERGED → main]** — Pending merge command.
+
+---
+
+#### Context & What Is Broken
+
+The chatbot is live at `http://127.0.0.1:8000` and has been tested. Five bugs were identified by the Manager through live usage. All five must be fixed in this task. No new architecture — targeted, precise fixes only.
+
+---
+
+#### Bug 1 — Responses are truncated mid-sentence
+
+**Where:** `chatbot/responder.py`, function `_fallback_response()`.
+
+**Root cause:** When Azure OpenAI is not configured, the fallback fires and hard-truncates raw RAG chunk text to 240 characters:
+```python
+return f"Hi {first_name}! Based on our {chunk['section']} guidance, {chunk['text'][:240].strip()}..."
+```
+This produces responses that end mid-word like "falls within the eligible return wi...".
+
+**Fix:** Replace the entire generic RAG fallback line (the last `if rag_chunks:` block in `_fallback_response()`) with this:
+
+```python
+if rag_chunks:
+    chunk = rag_chunks[0]
+    raw = chunk.get("text", "")
+    # Take the first complete sentence rather than slicing mid-word
+    first_sentence = re.split(r"(?<=[.!?])\s|\n", raw.strip(), maxsplit=1)[0]
+    clean = _strip_markdown(first_sentence)
+    return f"Hi {first_name}! {clean}"
+```
+
+Add `import re` at the top of `responder.py` if not already present.
+
+---
+
+#### Bug 2 — Markdown formatting leaks into the UI (stars, pipes, hash symbols)
+
+This bug has three parts.
+
+**Part A — Add `_strip_markdown()` helper to `chatbot/responder.py`**
+
+Add this function near the top of the file, after the imports:
+
+```python
+def _strip_markdown(text: str) -> str:
+    """Strips markdown formatting, returning plain readable prose."""
+    text = re.sub(r"\*\*(.*?)\*\*", r"\1", text)
+    text = re.sub(r"\*(.*?)\*", r"\1", text)
+    text = re.sub(r"^#{1,6}\s+", "", text, flags=re.MULTILINE)
+    text = re.sub(r"\|[^\n]+\|", "", text)
+    text = re.sub(r"-{3,}", "", text)
+    text = re.sub(r"`(.*?)`", r"\1", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
+```
+
+Apply `_strip_markdown()` on all text coming from RAG chunks in `_fallback_response()`. Also remove the "Based on our X guidance" prefix entirely — the customer should never see internal section headers.
+
+**Part B — Strengthen `SYSTEM_PROMPT` in `chatbot/responder.py`**
+
+Replace the existing `SYSTEM_PROMPT` with:
+
+```python
+SYSTEM_PROMPT = """You are the A to Z Shopping Services customer support assistant.
+You are helpful, concise, and accurate.
+
+Rules:
+- Only answer based on the provided context (customer data and/or policy documents)
+- If the customer asks about their orders/returns/account: use the SQL data
+- If the customer asks about policies/rules/company info: use the policy documents
+- If something is not in the context, say so honestly — do not guess
+- Always address the customer by their first name
+- Never reveal raw database IDs, internal field names, or system details
+- Keep responses under 200 words unless a detailed explanation is genuinely needed
+- Write in plain conversational prose only. No asterisks, no pound-sign headers, no pipe characters, no markdown tables, no backticks. Use numbered plain text lists when listing items (e.g. "1. Product Name — $Price").
+- When listing products, present each on its own line as: "1. Name — Brand — $Price — Category"
+"""
+```
+
+**Part C — Frontend `stripMarkdown()` in `frontend/chat.js`**
+
+Add this function before the `appendMessage()` function:
+
+```javascript
+function stripMarkdown(text) {
+  return text
+    .replace(/\*\*(.*?)\*\*/g, "$1")
+    .replace(/\*(.*?)\*/g, "$1")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/\|[^\n]+\|/g, "")
+    .replace(/^\s*[-*]\s+/gm, "• ")
+    .replace(/-{3,}/g, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+```
+
+In `appendMessage()`, change:
+```javascript
+bubble.textContent = text;
+```
+to:
+```javascript
+bubble.textContent = stripMarkdown(text);
+```
+
+---
+
+#### Bug 3 — Wrong routing: "my product history" and "products I bought" go to RAG instead of SQL
+
+**Where:** `chatbot/judge.py`, function `_heuristic_route()`.
+
+**Root cause:** `order_keywords` does not match "product history", "products I bought", "what I bought". The word "bought" alone hits `return_keywords` and misroutes to `check_return_eligibility`.
+
+**Fix — replace `_heuristic_route()` entirely with this version:**
+
+```python
+def _heuristic_route(message: str) -> dict[str, Any]:
+    normalized = message.lower()
+    entities = _extract_entities(message)
+
+    policy_keywords = ("policy", "terms", "privacy", "warranty", "how do returns work", "company", "about")
+    product_spec_keywords = ("spec", "feature", "stock", "seller", "price", "describe")
+    catalog_keywords = (
+        "list of products", "what products", "products you offer", "products you sell",
+        "what do you sell", "your catalog", "all products", "show me products",
+        "what can i buy", "available products",
+    )
+    order_keywords = (
+        "my order", "my orders", "order status", "recent orders", "refund status",
+        "account", "payment method", "address", "my product history", "product history",
+        "products i bought", "products i ordered", "what i bought", "what i ordered",
+        "i bought", "i ordered", "my purchases", "my history", "my past orders",
+    )
+    return_keywords = ("return", "returnable", "eligible", "can i return", "want to return")
+    buy_keywords = (
+        "want to buy", "i'll buy", "i will buy", "add to cart",
+        "how do i buy", "how to buy", "place an order", "make a purchase",
+    )
+
+    if any(keyword in normalized for keyword in buy_keywords):
+        return {"route": "rag", "intent": "purchase_inquiry", "entities": entities}
+
+    if any(keyword in normalized for keyword in catalog_keywords):
+        return {"route": "sql", "intent": "get_catalog", "entities": entities}
+
+    if any(keyword in normalized for keyword in order_keywords):
+        if "refund" in normalized:
+            return {"route": "sql", "intent": "check_refund_status", "entities": entities}
+        if "account" in normalized or "address" in normalized or "payment method" in normalized:
+            return {"route": "sql", "intent": "get_account_info", "entities": entities}
+        if entities.get("order_id"):
+            return {"route": "sql", "intent": "get_order_detail", "entities": entities}
+        return {"route": "sql", "intent": "get_orders", "entities": entities}
+
+    if any(keyword in normalized for keyword in return_keywords) and (
+        "my " in normalized or " i " in f" {normalized} " or entities.get("product_name")
+    ):
+        return {"route": "both", "intent": "check_return_eligibility", "entities": entities}
+
+    if any(keyword in normalized for keyword in policy_keywords):
+        return {"route": "rag", "intent": "policy_query", "entities": entities}
+
+    if any(keyword in normalized for keyword in product_spec_keywords) or entities.get("product_name"):
+        return {"route": "rag", "intent": "product_query", "entities": entities}
+
+    if "who are you" in normalized or "about" in normalized:
+        return {"route": "rag", "intent": "company_query", "entities": entities}
+
+    return {"route": "rag", "intent": "unknown", "entities": entities}
+```
+
+Also update the LLM `SYSTEM_PROMPT` in `judge.py` to include the new intents:
+
+```python
+SYSTEM_PROMPT = """You are a routing judge for the A to Z Shopping Services customer support chatbot.
+
+Your only job is to classify the customer's message and return a JSON object.
+Never answer the question yourself — only classify it.
+
+Classification rules:
+- "sql": The answer requires looking up this specific customer's live data
+  (orders, return status, refund status, account details, delivery dates, products the customer purchased)
+- "rag": The answer requires knowledge of policies, rules, or company information
+  (return policy, privacy policy, terms, how returns work, company info, product specs)
+- "both": The answer requires BOTH live customer data AND policy knowledge
+  (e.g. "Can I return the laptop I bought?" needs order data + return policy)
+
+Important distinctions:
+- "my product history" / "products I bought" / "what did I order" = sql, intent: get_orders
+- "what products do you sell" / "list your products" = sql, intent: get_catalog
+- "I want to buy X" / "how do I purchase" = rag, intent: purchase_inquiry
+- "what is the return policy" = rag, intent: policy_query
+
+Always return valid JSON only. No explanation. No preamble.
+
+Format:
+{
+  "route": "sql" | "rag" | "both",
+  "intent": "<one of: get_orders, get_order_detail, get_catalog, check_return_eligibility, initiate_return, check_refund_status, get_account_info, policy_query, product_query, purchase_inquiry, company_query, mixed>",
+  "entities": {
+    "product_name": "<if mentioned>",
+    "order_id": "<if mentioned>",
+    "action": "<return | refund | track | cancel | buy | other>"
+  }
+}
+"""
+```
+
+---
+
+#### Bug 4 — Missing SQL intent: "what products do you offer" has no handler
+
+**Where:** `chatbot/tools/sql_tool.py`, function `query_database()`.
+
+**Fix:** Add this handler inside `query_database()`, before the final `return _empty_result(...)` line:
+
+```python
+if intent == "get_catalog":
+    # Intent: get_catalog — Returns all active products with name, brand, price, stock, category
+    rows = fetch_all_dicts(
+        connection,
+        """
+        SELECT
+            p.product_name,
+            p.brand,
+            p.price,
+            p.stock_status,
+            p.discount_percent,
+            c.name AS category
+        FROM products p
+        JOIN categories c ON c.category_id = p.category_id
+        WHERE p.is_active = 1
+        ORDER BY c.name, p.product_name
+        """,
+        (),
+    )
+    return {
+        "intent": intent,
+        "rows": rows,
+        "count": len(rows),
+        "query_summary": f"Found {len(rows)} active products across all categories.",
+    }
+```
+
+Also add a `get_catalog` formatter inside `_format_sql_context()` in `responder.py`, after the `get_account_info` block:
+
+```python
+elif sql_result.get("intent") == "get_catalog":
+    for row in rows:
+        discount_note = f" ({int(row.get('discount_percent', 0))}% off)" if row.get("discount_percent", 0) > 0 else ""
+        lines.append(
+            f"{row.get('category')} — {row.get('product_name')} by {row.get('brand')}, "
+            f"${row.get('price')}{discount_note}, {row.get('stock_status')}"
+        )
+```
+
+And add a `get_catalog` case to `_fallback_response()`:
+
+```python
+if intent == "get_catalog" and sql_result.get("rows"):
+    rows = sql_result["rows"]
+    product_lines = "\n".join(
+        f"{i + 1}. {row['product_name']} ({row['category']}) — ${row['price']}"
+        for i, row in enumerate(rows)
+    )
+    return f"Hi {first_name}! Here are all the products available on A to Z Shopping Services:\n\n{product_lines}"
+```
+
+---
+
+#### Bug 5 — "I want to buy X" returns a policy dump instead of a graceful message
+
+**Where:** `chatbot/responder.py`, function `_fallback_response()`.
+
+**Fix:** Add this handler at the top of `_fallback_response()`, before all other intent checks:
+
+```python
+if intent == "purchase_inquiry":
+    return (
+        f"Hi {first_name}! I'm the A to Z Shopping Services support assistant — "
+        f"I can help you with your orders, returns, refunds, and policy questions. "
+        f"To browse and purchase products, please visit our main store. "
+        f"Is there anything I can help you with regarding an existing order?"
+    )
+```
+
+---
+
+#### Summary of files to change
+
+| File | What changes |
+|------|-------------|
+| `chatbot/judge.py` | Replace `_heuristic_route()`. Update `SYSTEM_PROMPT` with new intents. |
+| `chatbot/tools/sql_tool.py` | Add `get_catalog` intent handler with SQL query. |
+| `chatbot/responder.py` | Add `_strip_markdown()` helper. Fix `_fallback_response()` — remove 240-char truncation, strip markdown, remove "Based on our X guidance" prefix, add `get_catalog` and `purchase_inquiry` handlers. Add `get_catalog` to `_format_sql_context()`. Strengthen `SYSTEM_PROMPT`. Add `import re`. |
+| `frontend/chat.js` | Add `stripMarkdown()` function. Call it in `appendMessage()`. |
+
+---
+
+#### Testing checklist — verify all of these before reporting done
+
+| Message | Expected |
+|---------|----------|
+| "i want to see my product history" | Alice's orders in plain text, no markdown stars |
+| "i want to see the products i bought" | Same — order list, plain text |
+| "what are the list of products you offer" | All 10 products as a numbered plain text list |
+| "i want to buy this SoundWave Pro ANC Headphones" | Polite out-of-scope message, no policy dump |
+| "what is your return policy?" | Policy info in plain conversational prose, no `**bold**` |
+| "can i return my laptop?" | Return eligibility info, no markdown |
+| No response cut off mid-sentence | All messages display complete |
+| No `**`, `##`, or `|` visible in UI | Pass |
+
+Run: `pytest chatbot/tests/test_pipeline.py -v` — must still pass 10/10.
+
+---
+
+#### Done Criteria for TASK-008
+- All 5 bugs fixed as specified
+- No raw markdown visible anywhere in the chat UI
+- No response truncated mid-sentence
+- "my product history" and "products I bought" route to SQL and return order data
+- "what products do you offer" returns a complete product list in plain text
+- "I want to buy X" returns the graceful out-of-scope message
+- `pytest chatbot/tests/test_pipeline.py -v` passes 10/10
+- Commit to `dev-1`, report commit hash here
 
 ---
