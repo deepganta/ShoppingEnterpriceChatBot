@@ -72,6 +72,254 @@ main  ────────────────────────�
 
 ---
 
+### [ASSIGNED] TASK-013 — Update PROJECT_OVERVIEW.md to Reflect Current Codebase — Dev-1
+**Assigned by:** Manager
+**Assigned at:** 2026-06-06
+**Branch:** `dev-1`
+
+#### Before you touch a single file — do these steps in order
+
+**Step 1 — Pull the latest main.**
+```
+git checkout dev-1
+git merge main
+```
+Do not skip this. The main branch has been updated significantly since you last synced. If you start from a stale branch your overview will be wrong.
+
+**Step 2 — Read the following files completely, one by one.** Do not skim. The overview you write must reflect what is actually in the code, not what you assume is there.
+
+Read in this exact order:
+1. `chatbot/state.py` — understand every field in ChatState
+2. `chatbot/graph.py` — understand every node and edge in the pipeline
+3. `chatbot/sanitizer.py` — what it checks and what it blocks
+4. `chatbot/auth.py` — how authentication works
+5. `chatbot/judge.py` — how routing and intent classification works, all intents, heuristic fallback, PRODUCT_KEYWORDS
+6. `chatbot/tools/sql_tool.py` — every intent handler (get_orders, get_catalog, get_account_info, check_return_eligibility, check_refund_status, add_to_cart, remove_from_cart, view_cart, initiate_return, cancel_return)
+7. `chatbot/tools/rag_tool.py` — how hybrid search and Cohere rerank work
+8. `chatbot/responder.py` — SYSTEM_PROMPT, _format_sql_context, _fallback_response, generate_response
+9. `chatbot/api.py` — FastAPI endpoints, ChatRequest, ChatResponse, how conversation_history flows
+10. `chatbot/safety.py` — Prompt Shield, Text Analysis, output safety
+11. `frontend/index.html`, `frontend/chat.js`, `frontend/style.css` — the web UI
+12. `database/schema.sql` — all 22 tables
+13. `database/seed_data.sql` — actual customer data (real names, customer IDs, order IDs, statuses)
+14. `chatbot/tests/test_pipeline.py` — what is being tested
+15. `chatbot/tests/llm_test_cases.py` — the 30 LLM test cases (note: this file is a pure data file, not a test runner)
+
+Only after reading all of the above should you open `PROJECT_OVERVIEW.md` and start editing.
+
+**Step 3 — Update `PROJECT_OVERVIEW.md`.** Every section below is currently stale. Update each one to reflect the actual current state of the codebase.
+
+**Step 4 — Commit ONLY `PROJECT_OVERVIEW.md` to `dev-1`.** Do not touch any other file. Do not commit communication.md, do not commit any Python file. One file only.
+
+**Step 5 — Report back here with your commit hash.**
+
+---
+
+#### What is wrong in the current PROJECT_OVERVIEW.md and what to fix
+
+The document was last updated on 2026-06-01. Since then, TASK-007 through TASK-012 have been completed or assigned. Every section listed below needs to be rewritten.
+
+---
+
+**Section 1 — What We Are Building**
+
+The customer action table is missing all the new capabilities added in TASK-010. Add rows for:
+- "Add this to my cart" / "I want to buy X" → adds product to cart_items table
+- "Remove X from my cart" → removes product from cart
+- "What's in my cart?" → shows cart contents and total
+- "I want to return my NovaStar" (multi-turn) → collects return reason across turns, creates return_request in DB
+- "Cancel my return" → cancels a pending return request, reverts order and item statuses
+
+Also update the description of multi-turn conversation: the chatbot now maintains conversation history across turns. Pronouns like "it", "this", "that" and vague references like "the delivered one" are resolved from conversation history.
+
+---
+
+**Section 2 — System Architecture**
+
+Update the ASCII diagram to show the full pipeline as it actually runs:
+
+```
+Customer (browser) → FastAPI /chat endpoint → LangGraph pipeline:
+  sanitizer_node → auth_guard_node → judge_node → [sql_tool / rag_tool / both_tools] → responder_node → output_safety_node
+  → FastAPI response → browser
+```
+
+Also add the web frontend layer: `frontend/index.html` + `frontend/chat.js` + `frontend/style.css` serve the chat UI. The frontend maintains `conversationHistory[]` in memory and sends it with every message.
+
+---
+
+**Section 3 — Technology Stack**
+
+Update the "LLM" row: the deployment is GPT-4.1 (not GPT-4o). The judge and responder both use `AZURE_OPENAI_CHAT_DEPLOYMENT`.
+
+Update the Orchestration table to reflect the actual node names and what each does:
+
+| Node | File | What it does |
+|------|------|-------------|
+| `sanitizer_node` | `chatbot/sanitizer.py` | Regex checks for prompt injection, cross-user probes, out-of-scope patterns |
+| `auth_guard_node` | `chatbot/auth.py` | Verifies customer_id, loads customer context |
+| `judge_node` | `chatbot/judge.py` | LLM-as-judge: classifies route (sql/rag/both) and intent. Falls back to keyword heuristics if LLM unavailable |
+| `sql_tool` | `chatbot/tools/sql_tool.py` | Executes customer-scoped SQL for 10 intents including cart and return write actions |
+| `rag_tool` | `chatbot/tools/rag_tool.py` | Hybrid Azure AI Search + local embeddings + Cohere rerank |
+| `responder_node` | `chatbot/responder.py` | GPT-4.1 generates response using SQL context + RAG chunks + conversation history |
+| `output_safety_node` | `chatbot/safety.py` | Azure Content Safety check on the generated response before it leaves the pipeline |
+
+---
+
+**Section 4 — Team Structure**
+
+The domain description is wrong. Update it to reflect what each developer actually does now:
+
+| Role | Branch | Actual responsibilities |
+|------|--------|------------------------|
+| Manager | `main` | Planning, task specs, code review, merge approval, project overview |
+| Developer 1 (Dev-1) | `dev-1` | All Python backend: LangGraph graph, judge, SQL tool, responder, FastAPI API, frontend, pipeline tests, evaluator agent |
+| Developer 2 (Dev-2) | `dev-2` | Policy documents, test case dataset (`llm_test_cases.py`) |
+
+---
+
+**Section 5 — File Inventory**
+
+This section is missing most files. Add the following files that now exist:
+
+Under `chatbot/`:
+| File | Purpose |
+|------|---------|
+| `chatbot/state.py` | `ChatState` TypedDict — every field that flows through the LangGraph pipeline, with inline comments |
+| `chatbot/graph.py` | `build_graph()` — constructs the LangGraph `StateGraph`, defines all nodes and conditional edges |
+| `chatbot/sanitizer.py` | `sanitize_message()` node — regex-based prompt injection and cross-user probe detection |
+| `chatbot/auth.py` | `auth_guard()` node — customer identity check, dual-mode SQLite/Azure SQL |
+| `chatbot/judge.py` | `route_message()` node — LLM-as-judge router with heuristic fallback; contains `PRODUCT_KEYWORDS`, `_heuristic_route()`, `_extract_entities()` |
+| `chatbot/responder.py` | `generate_response()` node — GPT-4.1 response generator with SQL/RAG context formatting and fallback responses |
+| `chatbot/safety.py` | `output_safety()` node — Azure Content Safety Prompt Shield + Text Analysis on input; output screening |
+| `chatbot/api.py` | FastAPI app — `POST /auth/login`, `POST /chat`; `ChatRequest` and `ChatResponse` models including `conversation_history` |
+| `chatbot/indexer.py` | One-time script — embeds policy markdown files and uploads to Azure AI Search |
+
+Under `chatbot/tools/`:
+| File | Purpose |
+|------|---------|
+| `chatbot/tools/sql_tool.py` | `query_database()` — handles 10 intents: `get_orders`, `get_order_detail`, `get_catalog`, `get_account_info`, `check_return_eligibility`, `check_refund_status`, `add_to_cart`, `remove_from_cart`, `view_cart`, `initiate_return`, `cancel_return` |
+| `chatbot/tools/rag_tool.py` | `retrieve_policy()` — hybrid search (Azure AI Search + local sentence-transformers), Cohere rerank, returns top 5 chunks with source file and section |
+
+Under `chatbot/tests/`:
+| File | Purpose |
+|------|---------|
+| `chatbot/tests/test_pipeline.py` | 10 pytest tests covering safety, auth, routing, SQL, RAG, and return eligibility — run with `pytest chatbot/tests/test_pipeline.py -v` |
+| `chatbot/tests/llm_test_cases.py` | **Pure data file** — `TEST_CASES` list with 30 LLM conversation test cases. Each entry has: `id`, `name`, `customer_id`, `turns`, `assumed_action`, `estimated_response`, `threshold`, `tags`. Used by the evaluator agent (TASK-012). No pytest functions. |
+
+Under `frontend/`:
+| File | Purpose |
+|------|---------|
+| `frontend/index.html` | Single-page chat UI — login screen and chat screen |
+| `frontend/style.css` | Chat UI styles |
+| `frontend/chat.js` | Frontend logic: login, logout, send message, maintain `conversationHistory[]`, update UI |
+
+Under `database/`:
+Add `database/migrate_to_azure.py` — migration script for moving SQLite data to Azure SQL when deploying to production.
+
+---
+
+**Section 8 — Seed Data**
+
+The customer list is wrong. Correct it based on `database/seed_data.sql`. Read the file and write the actual customer names, IDs, and loyalty tiers. The orders section should also reflect the actual 10 orders and their statuses from the seed data.
+
+---
+
+**Section 9 — Build Progress**
+
+Replace the entire table. Here is the correct current state:
+
+| Component | Status | Notes |
+|-----------|--------|-------|
+| `communication.md` | ✅ Live | Single source of truth |
+| `requirements.txt` | ✅ Complete | |
+| `.env.example` | ✅ Complete | |
+| `PROJECT_OVERVIEW.md` | ✅ Updated | This file |
+| `database/schema.sql` | ✅ Merged | 22 tables, FK clean |
+| `database/seed_data.sql` | ✅ Merged | Full seed data |
+| `database/setup_db.py` | ✅ Merged | |
+| `database/migrate_to_azure.py` | ✅ On main | SQLite → Azure SQL migration |
+| `policies/` — 20 markdown files | ✅ Merged | Platform policy, 10 product policies, 8 company docs |
+| `chatbot/state.py` | ✅ Merged | ChatState with conversation_history |
+| `chatbot/safety.py` | ✅ Merged | Prompt Shield + Text Analysis |
+| `chatbot/sanitizer.py` | ✅ Merged | |
+| `chatbot/auth.py` | ✅ Merged | |
+| `chatbot/judge.py` | ✅ Merged | 10 intents, return_reason_map, cart/return heuristics |
+| `chatbot/tools/sql_tool.py` | ✅ Merged | 10 intent handlers including cart + return write actions |
+| `chatbot/tools/rag_tool.py` | ✅ Merged | Hybrid search + Cohere rerank |
+| `chatbot/responder.py` | ✅ Merged | GPT-4.1 response generator with fallback |
+| `chatbot/graph.py` | ✅ Merged | Full LangGraph pipeline |
+| `chatbot/indexer.py` | ✅ On main | Policy embedding script |
+| `chatbot/api.py` | ✅ Merged | FastAPI with conversation history |
+| `frontend/` (3 files) | ✅ Merged | Login + chat UI |
+| Pipeline tests (10/10) | ✅ Passing | All 10 pass |
+| Multi-turn conversation memory | ✅ Merged (TASK-009) | History threaded through judge + responder |
+| Cart management + return actions | ✅ Merged (TASK-010) | add/remove/view cart, initiate/cancel return |
+| LLM test case dataset (30 cases) | ✅ Merged (TASK-011) | `llm_test_cases.py` with estimated_response |
+| LLM evaluator agent | 🔲 In progress (TASK-012) | Being built by Dev-1 |
+| Azure SQL deployment | 🔲 Future | |
+| Azure Container Apps deployment | 🔲 Future | |
+
+---
+
+**Section 11 — Next Steps**
+
+Replace the entire table with:
+
+| Task | Assigned To | Status |
+|------|-------------|--------|
+| TASK-012 — LLM Evaluator Agent | Dev-1 | In progress |
+| Azure SQL migration | Dev-1 | Future |
+| Azure Container Apps deployment | Manager | Future |
+
+---
+
+**Section 12 — Getting Started**
+
+Update with the correct run commands for the full application:
+
+```bash
+# 1. Install dependencies
+pip install -r requirements.txt
+
+# 2. Set up environment
+cp .env.example .env
+# Edit .env — for local dev, leave Azure SQL vars commented out (uses SQLite)
+
+# 3. Build the local SQLite database
+python3 database/setup_db.py
+
+# 4. Run the chatbot server
+uvicorn chatbot.api:app --reload --port 8000
+
+# 5. Open the chat UI
+# Visit http://127.0.0.1:8000 in your browser
+# Log in with any seeded customer email and password
+
+# 6. Run the test suite
+pytest chatbot/tests/test_pipeline.py -v
+
+# 7. Run the LLM evaluator (when Azure OpenAI is configured)
+python -m chatbot.tests.evaluate
+```
+
+Also update the timestamp at the bottom of the file to today's date: `2026-06-06`.
+
+---
+
+#### Done Criteria for TASK-013
+- `PROJECT_OVERVIEW.md` updated with all sections listed above reflecting the actual codebase state
+- Seed data section corrected with real customer names and IDs from `seed_data.sql`
+- File inventory includes all files that actually exist (chatbot/, tools/, tests/, frontend/, database/)
+- Build progress table is current — all completed tasks marked ✅, TASK-012 marked 🔲 In progress
+- Getting Started section includes the correct `uvicorn` run command
+- Timestamp at bottom updated to `2026-06-06`
+- **Only `PROJECT_OVERVIEW.md` is staged and committed** — no other files
+- Commit message: `[Dev-1] update PROJECT_OVERVIEW.md to reflect current codebase (TASK-007 through TASK-012)`
+- Commit to `dev-1` branch, report commit hash here
+
+---
+
 ### [ASSIGNED] TASK-012 — LLM Evaluator Agent — Dev-1
 **Assigned by:** Manager
 **Assigned at:** 2026-06-06
