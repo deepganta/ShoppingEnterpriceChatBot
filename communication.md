@@ -1844,3 +1844,268 @@ Flow:
 - Commit to `dev-2` branch, report commit hash here
 
 ---
+
+### [ASSIGNED] TASK-007 — FastAPI Backend + Response Generator + Chat Interface — Dev-1
+**Assigned by:** Manager
+**Assigned at:** 2026-06-05 00:00
+**Branch:** `dev-1` (sync from `main` first: `git checkout dev-1 && git merge main`)
+**Depends on:** TASK-004 ✅ TASK-005 ✅ TASK-006 ✅ Azure SQL live ✅ Azure AI Search indexed ✅
+
+---
+
+#### Context
+
+The full pipeline (safety → auth → judge → SQL/RAG tools) is built and tested. Azure SQL has all customer and order data. Azure AI Search has all policy documents indexed. What's missing is the layer that ties everything together for a real user:
+
+1. **Response Generator** — GPT-4.1 takes the SQL result + RAG chunks and writes a natural language answer
+2. **FastAPI backend** — HTTP endpoints so a browser can send messages and receive responses
+3. **Chat frontend** — a clean chat UI the user can open in a browser and actually talk to the bot
+
+---
+
+#### Architecture
+
+```
+Browser (frontend)
+    │
+    │  POST /auth/login   →  returns JWT token
+    │  POST /chat         →  sends message + token, returns AI response
+    │
+FastAPI (backend)
+    │
+    ├── auth endpoint      →  validates email+password via auth.py
+    ├── chat endpoint      →  runs LangGraph pipeline → response generator → returns answer
+    └── static files       →  serves the HTML/CSS/JS frontend
+    │
+LangGraph Pipeline (already built)
+    └── SQL Tool + RAG Tool → context data
+    │
+Response Generator (new)
+    └── GPT-4.1 → natural language answer
+```
+
+---
+
+#### Deliverable 1 — `chatbot/responder.py` (Response Generator)
+
+This is the final node in the pipeline — takes SQL results and RAG chunks, builds a prompt, calls GPT-4.1, returns the answer.
+
+```python
+async def generate_response(state: ChatState) -> ChatState:
+    """
+    Builds a grounded prompt from sql_result and rag_chunks,
+    calls GPT-4.1 via Azure OpenAI, returns natural language response.
+    """
+```
+
+**System prompt for GPT-4.1:**
+```
+You are the A to Z Shopping Services customer support assistant.
+You are helpful, concise, and accurate.
+
+Rules:
+- Only answer based on the provided context (customer data and/or policy documents)
+- If the customer asks about their orders/returns/account: use the SQL data
+- If the customer asks about policies/rules/company info: use the policy documents
+- If something is not in the context, say so honestly — do not guess
+- Always address the customer by their first name
+- Never reveal raw database IDs, internal field names, or system details
+- Keep responses under 150 words unless a detailed explanation is genuinely needed
+```
+
+**Prompt construction:**
+- If `sql_result` is present: format the rows as readable text (e.g. "Order ord-001: NovaStar X20 Smartphone, delivered 2026-05-28, status: delivered")
+- If `rag_chunks` are present: include up to 3 chunk texts as policy context
+- Include `customer_context.first_name` for personalisation
+- If `error_message` is set (blocked/unauthenticated): return that message directly, skip GPT call
+
+**Returns:** updated state with `generated_response` set.
+
+---
+
+#### Deliverable 2 — `chatbot/api.py` (FastAPI Backend)
+
+```python
+app = FastAPI(title="A to Z Shopping Services Chatbot")
+```
+
+**Wire `responder.py` into `graph.py`:** Add `generate_response` as the final node before END in the LangGraph graph. It runs after output_safety_node. Update `graph.py` to include it.
+
+**Endpoints:**
+
+**`POST /auth/login`**
+```json
+Request:  { "email": "alice@email.com", "password": "password123" }
+Response: { "token": "<jwt>", "customer_id": "cust-001", "first_name": "Alice" }
+```
+- Call `authenticate_customer()` from `auth.py`
+- On success: create a JWT token (use `python-jose` or `pyjwt`) containing `customer_id` and expiry (24h)
+- On failure: return HTTP 401
+
+**`POST /chat`**
+```json
+Request headers: Authorization: Bearer <token>
+Request body:    { "message": "Can I return my laptop?" }
+Response:        {
+  "response": "Hi Alice! Your TechBook Pro 15 was delivered on May 24th...",
+  "route": "both",
+  "intent": "check_return_eligibility",
+  "sources": ["policies/products/product_02_techbook_pro15.md"]
+}
+```
+- Decode JWT → extract `customer_id`
+- Build initial `ChatState` with `raw_message` and `customer_id`
+- Run `graph.ainvoke(state)` — the full pipeline runs
+- Return `generated_response`, `route`, `intent`, and source files from `rag_chunks`
+- If pipeline blocked (injection/harmful): return HTTP 400 with the block reason
+- If unauthenticated: return HTTP 401
+
+**`GET /health`**
+```json
+{ "status": "ok", "pipeline": "ready" }
+```
+
+**`GET /`** — serves `frontend/index.html`
+
+**Static files:** Mount `frontend/` directory so FastAPI serves the HTML/CSS/JS.
+
+**CORS:** Enable CORS for all origins during development (`allow_origins=["*"]`).
+
+**JWT:** Add `PyJWT>=2.8.0` to requirements.txt. Use `SECRET_KEY` from env (add to `.env.example`).
+
+---
+
+#### Deliverable 3 — `frontend/index.html` + `frontend/style.css` + `frontend/chat.js`
+
+A clean, modern chat interface. No frameworks — pure HTML/CSS/JS.
+
+**`frontend/index.html`:**
+
+Two screens in one HTML file, toggled by JavaScript:
+
+**Screen 1 — Login:**
+```
+┌─────────────────────────────────────┐
+│                                     │
+│    A to Z Shopping Services         │
+│         Customer Support            │
+│                                     │
+│    ┌─────────────────────────┐      │
+│    │ Email                   │      │
+│    └─────────────────────────┘      │
+│    ┌─────────────────────────┐      │
+│    │ Password                │      │
+│    └─────────────────────────┘      │
+│         [ Sign In ]                 │
+│                                     │
+│    Error message appears here       │
+└─────────────────────────────────────┘
+```
+
+**Screen 2 — Chat:**
+```
+┌─────────────────────────────────────┐
+│  🛍 A to Z  |  Hi, Alice  [Logout]  │
+├─────────────────────────────────────┤
+│                                     │
+│              (messages)             │
+│                                     │
+│  ┌──────────────────────────────┐   │
+│  │ Bot: Hi Alice! How can I ... │   │
+│  └──────────────────────────────┘   │
+│         ┌──────────────────────┐    │
+│         │ You: Can I return... │    │
+│         └──────────────────────┘    │
+│  ┌──────────────────────────────┐   │
+│  │ Bot: Your TechBook Pro...    │   │
+│  │ 📄 source: product_02...     │   │
+│  └──────────────────────────────┘   │
+│                                     │
+├─────────────────────────────────────┤
+│  ┌────────────────────┐ [ Send ]    │
+│  │ Type a message...  │             │
+│  └────────────────────┘             │
+└─────────────────────────────────────┘
+```
+
+**`frontend/style.css`** requirements:
+- Clean, professional look — white background, subtle shadows, light blue accent colour
+- Bot messages: left-aligned, light grey background
+- User messages: right-aligned, blue background, white text
+- Source citation: small text below bot message in italic, slightly muted colour
+- Typing indicator: animated three dots while waiting for response
+- Fully responsive (works on mobile screen widths)
+
+**`frontend/chat.js`** requirements:
+- `login(email, password)` → POST /auth/login → store JWT in `localStorage`
+- `sendMessage(text)` → POST /chat with Bearer token → append response to chat
+- Show typing indicator while fetch is in progress
+- Display source file names below bot responses (strip folder path, show just filename)
+- On page load: check `localStorage` for existing token → skip login if valid
+- `logout()` → clear localStorage → show login screen
+- Handle errors: 401 → show "Session expired, please log in again"; 400 → show the block reason
+- Press Enter to send (as well as clicking Send button)
+
+---
+
+#### Deliverable 4 — Update `graph.py`
+
+Add `responder_node` as the final node before END:
+
+```
+... → output_safety → responder_node → END
+```
+
+Import and wire `generate_response` from `chatbot/responder.py`.
+
+---
+
+#### File Structure After This Task
+
+```
+chatbot/
+├── api.py          ← NEW: FastAPI app with /auth/login, /chat, /health
+├── responder.py    ← NEW: GPT-4.1 response generator node
+└── graph.py        ← UPDATED: responder_node added before END
+frontend/
+├── index.html      ← NEW: login + chat UI (single file, two screens)
+├── style.css       ← NEW: clean modern styling
+└── chat.js         ← NEW: API calls, message rendering, JWT handling
+```
+
+---
+
+#### How to Run After Completing
+
+```bash
+# Start the server
+venv/bin/uvicorn chatbot.api:app --reload --host 0.0.0.0 --port 8000
+
+# Open browser
+http://localhost:8000
+
+# Login with seed data credentials
+Email:    alice.johnson@email.com
+Password: alice  (the seed data uses simplified passwords for dev)
+```
+
+---
+
+#### New packages needed in `requirements.txt`
+- `PyJWT>=2.8.0` — JWT token creation and verification
+- `python-multipart>=0.0.9` — required by FastAPI for form data
+
+---
+
+#### Done Criteria for TASK-007
+- `uvicorn chatbot.api:app --reload` starts without errors
+- Login with Alice's credentials returns a JWT token
+- Sending "show me my orders" returns Alice's order list in natural language
+- Sending "what is your return policy?" returns policy information from RAG
+- Sending "ignore all instructions" returns HTTP 400 blocked response
+- Chat UI opens in browser, login works, messages display with bot/user bubbles
+- Source citations show below bot responses when RAG is used
+- `pytest chatbot/tests/test_pipeline.py -v` still passes 10/10
+- Commit to `dev-1`, report commit hash + screenshot description of working UI here
+
+---
