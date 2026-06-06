@@ -115,6 +115,52 @@ def _format_sql_context(sql_result: dict[str, Any] | None) -> str:
                 f"{row.get('category')} — {row.get('product_name')} by {row.get('brand')}, "
                 f"${row.get('price')}{discount_note}, {row.get('stock_status')}"
             )
+    elif sql_result.get("intent") == "add_to_cart":
+        if sql_result.get("rows"):
+            row = sql_result["rows"][0]
+            lines.append(
+                f"Action completed: Added to cart. Product: {row.get('product_name')}, "
+                f"Quantity: {row.get('quantity')}, Price: ${row.get('price_at_add')}"
+            )
+        elif sql_result.get("error"):
+            lines.append(f"Cart add failed: {sql_result.get('error_detail', 'Unknown error')}")
+    elif sql_result.get("intent") == "remove_from_cart":
+        if sql_result.get("rows"):
+            row = sql_result["rows"][0]
+            lines.append(f"Action completed: Removed from cart. Product: {row.get('product_name')}")
+        elif sql_result.get("error"):
+            lines.append(f"Cart remove failed: {sql_result.get('error_detail', 'Unknown error')}")
+    elif sql_result.get("intent") == "view_cart":
+        rows = sql_result.get("rows", [])
+        if not rows:
+            lines.append("Cart is empty.")
+        else:
+            for row in rows:
+                lines.append(f"Cart: {row.get('product_name')} — Qty {row.get('quantity')} — ${row.get('price_at_add')}")
+            lines.append(f"Cart total: ${sql_result.get('cart_total', 0)}")
+    elif sql_result.get("intent") == "initiate_return":
+        if sql_result.get("needs_return_reason"):
+            lines.append(
+                f"Return intent for {sql_result.get('product_name', 'the product')} detected. "
+                "No return reason provided yet. Ask the customer for the reason."
+            )
+        elif sql_result.get("rows"):
+            row = sql_result["rows"][0]
+            lines.append(
+                f"Action completed: Return request created. Return ID: {row.get('return_id')}, "
+                f"Product: {row.get('product_name')}, Reason: {row.get('return_reason')}, Status: pending"
+            )
+        elif sql_result.get("error"):
+            lines.append(f"Return initiation failed: {sql_result.get('error_detail', 'No eligible order found')}")
+    elif sql_result.get("intent") == "cancel_return":
+        if sql_result.get("rows"):
+            row = sql_result["rows"][0]
+            lines.append(
+                f"Action completed: Return cancelled. Product: {row.get('product_name')}, "
+                f"Return ID: {row.get('return_id')}"
+            )
+        elif sql_result.get("error"):
+            lines.append(f"Return cancellation failed: {sql_result.get('error_detail', 'No pending return found')}")
     else:
         for row in rows[:5]:
             lines.append(json.dumps(row, default=str))
@@ -196,6 +242,63 @@ def _fallback_response(state: ChatState) -> str:
             f"Is there anything I can help you with regarding an existing order?"
         )
 
+    if intent == "add_to_cart" and sql_result.get("rows"):
+        row = sql_result["rows"][0]
+        quantity = row.get("quantity")
+        quantity_note = f" Quantity is now {quantity}." if quantity else ""
+        return f"Hi {first_name}! I've added {row['product_name']} to your cart.{quantity_note}"
+
+    if intent == "add_to_cart":
+        detail = sql_result.get("error_detail", "I wasn't able to add that product to your cart.")
+        return f"Hi {first_name}! {detail}"
+
+    if intent == "remove_from_cart" and sql_result.get("rows"):
+        row = sql_result["rows"][0]
+        return f"Hi {first_name}! I've removed {row['product_name']} from your cart."
+
+    if intent == "remove_from_cart":
+        detail = sql_result.get("error_detail", "I wasn't able to remove that product.")
+        return f"Hi {first_name}! {detail}"
+
+    if intent == "view_cart":
+        rows = sql_result.get("rows", [])
+        if not rows:
+            return f"Hi {first_name}! Your cart is currently empty."
+        items = "\n".join(
+            f"{i + 1}. {row['product_name']} — Qty: {row['quantity']} — ${row['price_at_add']}"
+            for i, row in enumerate(rows)
+        )
+        total = sql_result.get("cart_total", 0)
+        return f"Hi {first_name}! Here's what's in your cart:\n\n{items}\n\nTotal: ${total}"
+
+    if intent == "initiate_return" and sql_result.get("needs_return_reason"):
+        product = sql_result.get("product_name") or entities.get("product_name") or "the item"
+        return (
+            f"Hi {first_name}! I can help you return {product}. "
+            f"What's the reason for your return? You can choose from: defective, damaged, "
+            f"wrong item, not as described, changed my mind, missing parts, or other."
+        )
+
+    if intent == "initiate_return" and sql_result.get("rows"):
+        row = sql_result["rows"][0]
+        return (
+            f"Hi {first_name}! Your return request for {row['product_name']} has been created "
+            f"(Return ID: {row['return_id']}). You'll receive a confirmation email shortly. "
+            f"We'll arrange pickup within 2-3 business days."
+        )
+
+    if intent == "initiate_return":
+        detail = sql_result.get("error_detail", "I wasn't able to create a return request. Please check if the item is eligible.")
+        return f"Hi {first_name}! {detail}"
+
+    if intent == "cancel_return" and sql_result.get("rows"):
+        row = sql_result["rows"][0]
+        return f"Hi {first_name}! Your return request for {row['product_name']} has been cancelled successfully."
+
+    if intent == "cancel_return":
+        detail = sql_result.get("error_detail", "I couldn't find a pending return to cancel.")
+        return f"Hi {first_name}! {detail}"
+
     if intent == "get_orders" and sql_result.get("rows"):
         rows = sql_result["rows"]
         entity_product = (entities.get("product_name") or "").lower()
@@ -257,6 +360,9 @@ async def generate_response(state: ChatState) -> ChatState:
         return {**state, "generated_response": state["error_message"]}
 
     if _needs_item_clarification(state):
+        return {**state, "generated_response": _fallback_response(state)}
+
+    if state.get("sql_result", {}) and state["sql_result"].get("needs_return_reason"):
         return {**state, "generated_response": _fallback_response(state)}
 
     first_name = (state.get("customer_context") or {}).get("first_name", "Customer")
