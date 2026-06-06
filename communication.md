@@ -320,7 +320,7 @@ Also update the timestamp at the bottom of the file to today's date: `2026-06-06
 
 ---
 
-### [ASSIGNED] TASK-012 — LLM Evaluator Agent — Dev-1
+### [VERIFIED] TASK-012 — LLM Evaluator Agent — Dev-1
 **Assigned by:** Manager
 **Assigned at:** 2026-06-06
 **Branch:** `dev-1`
@@ -562,6 +562,9 @@ If Azure OpenAI is not configured (`AZURE_OPENAI_ENDPOINT` or `AZURE_OPENAI_API_
 - `pytest chatbot/tests/test_pipeline.py -v` still passes 10/10 after this file is added
 - No changes to any file other than `chatbot/tests/evaluate.py` and `communication.md`
 - Commit to `dev-1`, report commit hash here
+
+**Manager Review — [VERIFIED] 2026-06-06**
+`evaluate.py` is 412 lines. All spec requirements met: 50/50 scoring formula (`0.50 * deterministic + 0.50 * llm_result`), LLM judge receives `estimated_response` as ground truth, `reset_db()` called before every case (stricter than spec — also protects read-only cases from write-op contamination), multi-turn history chaining via `extend_history`, `--cases`/`--no-llm` argparse flags, auto-fallback to deterministic-only when Azure OpenAI is unconfigured, formatted report with per-case rows + group averages + overall score. Dev-1 confirmed: `pytest` still 10/10, `--no-llm` ran all 30 cases cleanly. Real commit: `197005c`. **TC-24 scored 0** in deterministic-only mode — pipeline returned product catalog info instead of cart-add confirmation. This is a genuine routing/intent-classification bug in the pipeline, not an evaluator issue. Approved and merged to main.
 
 ---
 
