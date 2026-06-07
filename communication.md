@@ -72,7 +72,7 @@ main  ────────────────────────�
 
 ---
 
-### [ASSIGNED] TASK-015 — Local Containerization (Docker + docker-compose) — Dev-1
+### [VERIFIED] TASK-015 — Local Containerization (Docker + docker-compose) — Dev-1
 **Assigned by:** Manager
 **Assigned at:** 2026-06-06
 **Branch:** `dev-1`
@@ -258,6 +258,9 @@ You only need to re-run the indexer if policy documents change.
 - **No existing source files modified** — only the four new files are added
 - Commit to `dev-1` with message: `[Dev-1] TASK-015 Dockerfile and docker-compose for local containerization`
 - Report commit hash here
+
+**Manager Review — [VERIFIED] 2026-06-06**
+Real commit `41e6533`. Exactly 4 files created, no existing source files touched. Verified: `Dockerfile` uses `python:3.11-slim`, installs `unixodbc-dev` (Azure SQL forward compat), copies requirements first for layer caching, creates non-root `appuser`, uses ENTRYPOINT. `scripts/docker-entrypoint.sh` has `set -e`, checks DB existence before seeding (smarter than spec — prevents volume wipe on restart), uses `exec uvicorn` for proper SIGTERM handling. `docker-compose.yml` has named volume, `env_file: .env`, health check against `/health`, `restart: unless-stopped`. `.dockerignore` excludes `.env`, `database/*.db`, venv, pycache, and all temp files. Dev-1 flagged that Docker is not installed in their environment — ran local uvicorn smoke test instead (`/health`, `/`, `/auth/login`, `/chat` all passed). The unstaged `judge.py` diff Dev-1 mentioned did not enter the commit or propagate to main. Approved and merged.
 
 ---
 
