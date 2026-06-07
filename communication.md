@@ -72,6 +72,121 @@ main  ────────────────────────�
 
 ---
 
+### [ASSIGNED] TASK-016 — Full Codebase Documentation: Project Overview + Inline Comments — Dev-1
+**Assigned by:** Manager
+**Assigned at:** 2026-06-06
+**Branch:** `dev-1`
+
+#### What this task builds
+
+Two deliverables in a single commit:
+
+1. **A completely rewritten `PROJECT_OVERVIEW.md`** — the single document someone new to this project reads first to understand everything.
+2. **Inline docstrings and comments added throughout the entire Python codebase** — every module, class, and non-trivial function must be explained.
+
+This is a documentation-only task. No logic changes, no new features, no refactoring.
+
+---
+
+#### Deliverable 1 — `PROJECT_OVERVIEW.md` (full rewrite)
+
+The file must cover all of the following sections. Write in plain, clear English. Use tables, diagrams, and code blocks where they help.
+
+**Required sections:**
+
+**1. Project summary**
+What the project is, what it does, who uses it, what problem it solves. Two to three paragraphs.
+
+**2. Architecture overview**
+An ASCII diagram showing the full system:
+```
+User → FastAPI (chatbot/api.py)
+     → LangGraph pipeline
+         → sanitizer → auth_guard → judge → [sql_tool | rag_tool | both] → responder → output_safety
+     → Azure OpenAI (GPT-4.1) — judge, responder
+     → Azure AI Search — RAG retrieval
+     → Azure Content Safety — input screening
+     → Cohere Rerank — RAG reranking
+     → SQLite / Azure SQL — order/customer data
+```
+Explain what each node in the pipeline does in one sentence.
+
+**3. Complete file inventory**
+Every file in the project listed with a one-line description of what it does. Organised by directory. Include all Python files, all config files, all frontend files, all k8s manifests, all scripts.
+
+**4. LangGraph pipeline — node-by-node breakdown**
+For each node (`sanitizer`, `auth_guard`, `judge`, `sql_tool`, `rag_tool`, `responder`, `output_safety`):
+- File and function name
+- What it receives from state
+- What it does
+- What it writes back to state
+- What can go wrong and how it's handled
+
+**5. All 14 supported customer intents**
+A table listing every intent the judge can classify, what it means, and which tool handles it.
+
+**6. Output safety and guardrails (TASK-014)**
+Explain the four safety checks: entity ownership, PII leak, grounding, intent-outcome mismatch. For each: what it checks, what threshold it uses, what happens if it fails.
+
+**7. SQL data isolation**
+Explain the `_verify_entity_belongs_to_customer` pattern — where it is called, why it matters.
+
+**8. Environment variables**
+A table of all 24 env vars from `.env.example`: name, required/optional, what it controls.
+
+**9. How to run locally**
+Step-by-step: clone, create `.env`, install deps, run `python database/setup_db.py`, start with `uvicorn`. Also the Docker path: `docker compose up`.
+
+**10. How to deploy to AKS**
+Point to `deployment-commands.md` for the full guide. Summarise the 6 key steps here (ACR push → AKS cluster → credentials → secret → apply k8s/ → verify).
+
+**11. Task history**
+A table of all 16 tasks (TASK-001 through TASK-016): task name, assigned to, status (all ✅ except TASK-016 which is 🔄).
+
+---
+
+#### Deliverable 2 — Inline docstrings and comments across the entire codebase
+
+Go through every Python file listed below. Add a module-level docstring to every file and a function/class docstring to every public function and class. For non-obvious logic inside functions, add a short inline comment explaining the why.
+
+**Files to document:**
+
+| File | What to document |
+|---|---|
+| `chatbot/api.py` | Module docstring. Docstrings for `_use_azure_sql`, `_ensure_local_database`, `_secret_key`, `_token_expiry_hours`, `_build_graph`, `create_access_token`, `decode_access_token`, `get_customer_id`, `startup_event`, `login`, `chat`. Comment on why `Cache-Control: no-store` is set. |
+| `chatbot/graph.py` | Module docstring. Docstring for `build_graph`. Comment on the edge routing logic. |
+| `chatbot/state.py` | Module docstring. Docstring for the `State` TypedDict explaining what each field holds and which node writes it. |
+| `chatbot/sanitizer.py` | Module docstring. Docstrings for `sanitize_input`, `_check_indirect_reference`. Comment on why token budget check runs first. |
+| `chatbot/auth.py` | Module docstring. Docstrings for `authenticate_customer`, `load_customer_context`. |
+| `chatbot/judge.py` | Module docstring. Docstrings for `judge_node`, `_heuristic_route`, `_llm_judge`. Comment on the two-stage routing strategy (heuristic first, LLM fallback). |
+| `chatbot/responder.py` | Module docstring. Docstrings for `responder_node`, `_format_sql_context`, `_fallback_response`, `_strip_markdown`. Comment on why markdown is stripped. |
+| `chatbot/safety.py` | Module docstring. Docstrings for `output_safety_node`, `check_entity_ownership`, `check_pii_leak`, `check_grounding`, `check_intent_outcome`, `_safe_fallback`. Comment on the fail-closed pattern (why try/except returns block=True on error). |
+| `chatbot/tools/sql_tool.py` | Module docstring. Docstrings for every public function. Comment on `_verify_entity_belongs_to_customer` and why pre-commit ownership checks are needed. |
+| `chatbot/tools/rag_tool.py` | Module docstring. Docstrings for every public function. Comment on hybrid retrieval strategy and why Cohere reranking runs after Azure Search. |
+| `chatbot/indexer.py` | Module docstring. Docstring for the indexing function. Comment on chunking strategy. |
+| `chatbot/evaluate.py` | Module docstring. Docstrings for every function. Comment on the 50/50 scoring split. |
+| `database/setup_db.py` | Module docstring. Comment on foreign key enforcement and why seed data is idempotent. |
+
+**Comment style rules:**
+- Docstrings use triple double-quotes (`"""`).
+- One-line docstring for simple functions, multi-line (summary + Args + Returns) for complex ones.
+- Inline comments explain *why*, not *what* — never write `# increment counter` next to `i += 1`.
+- Do not add comments to obvious one-liners.
+- Do not comment out code — remove it.
+
+---
+
+#### Done Criteria for TASK-016
+
+- `PROJECT_OVERVIEW.md` contains all 11 sections listed above
+- Every file in the codebase table has a module-level docstring
+- Every public function and class has a docstring
+- Non-obvious logic has a short inline comment explaining the why
+- `pytest chatbot/tests/test_pipeline.py -v` still passes 10/10 (no logic was changed)
+- Commit to `dev-1`, report commit hash here
+
+---
+
 ### [VERIFIED] TASK-015 — Local Containerization (Docker + docker-compose) — Dev-1
 **Assigned by:** Manager
 **Assigned at:** 2026-06-06
