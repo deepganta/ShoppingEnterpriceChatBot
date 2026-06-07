@@ -16,7 +16,7 @@ spec:
     spec:
       containers:
         - name: chatbot
-          image: atozreg556.azurecr.io/atoz-chatbot:v1
+          image: <YOUR-REGISTRY>.azurecr.io/atoz-chatbot:<YOUR-IMAGE-TAG>
           ports:
             - containerPort: 8000
           envFrom:

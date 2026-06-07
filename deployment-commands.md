@@ -152,36 +152,36 @@ Upgrade to Standard for production (more storage, webhooks, reliability SLAs).
 
 ```bash
 # Create the registry
-# --name       : Registry name. Also becomes the URL prefix: atozreg556.azurecr.io
+# --name       : Registry name. Also becomes the URL prefix: <YOUR-REGISTRY>.azurecr.io
 # --resource-group : Which Azure resource group to put it in
 # --sku        : Basic for dev, Standard for production
 az acr create \
-  --name atozreg556 \
-  --resource-group azure-ai-learning \
+  --name <YOUR-REGISTRY> \
+  --resource-group <YOUR-RESOURCE-GROUP> \
   --sku Basic
 
 # Confirm the registry was created and get its URL
-az acr show --name atozreg556 --query loginServer --output tsv
-# Expected output: atozreg556.azurecr.io
+az acr show --name <YOUR-REGISTRY> --query loginServer --output tsv
+# Expected output: <YOUR-REGISTRY>.azurecr.io
 
 # Authenticate your local Docker to the registry
 # This stores a temporary credential so docker push/pull work
-az acr login --name atozreg556
+az acr login --name <YOUR-REGISTRY>
 
 # Tag the local image with the registry URL and a version number
 # Format: <registry-url>/<image-name>:<version-tag>
-docker tag atoz-chatbot:local atozreg556.azurecr.io/atoz-chatbot:v1
+docker tag atoz-chatbot:local <YOUR-REGISTRY>.azurecr.io/atoz-chatbot:v1
 
 # Push the image to the registry
-docker push atozreg556.azurecr.io/atoz-chatbot:v1
+docker push <YOUR-REGISTRY>.azurecr.io/atoz-chatbot:v1
 # Each layer of the image is uploaded separately — you see progress per layer
 
 # Verify the image is in the registry
-az acr repository list --name atozreg556 --output table
-az acr repository show-tags --name atozreg556 --repository atoz-chatbot --output table
+az acr repository list --name <YOUR-REGISTRY> --output table
+az acr repository show-tags --name <YOUR-REGISTRY> --repository atoz-chatbot --output table
 
 # Future: upgrade SKU when moving to production
-az acr update --name atozreg556 --sku Standard
+az acr update --name <YOUR-REGISTRY> --sku Standard
 ```
 
 ---
@@ -196,35 +196,35 @@ handles scaling, and provides a stable endpoint to reach your app.
 
 | Flag | Value | Meaning |
 |---|---|---|
-| `--name` | `atoz-chatbot-aks` | Name of your cluster |
-| `--resource-group` | `azure-ai-learning` | Which resource group to create it in |
+| `--name` | `<YOUR-CLUSTER-NAME>` | Name of your cluster |
+| `--resource-group` | `<YOUR-RESOURCE-GROUP>` | Which resource group to create it in |
 | `--node-count` | `2` | Start with 2 VMs (nodes). Both are active — not one idle. Node 2 runs system pods and acts as failover. |
 | `--node-vm-size` | `Standard_D2s_v3` | VM spec per node: 2 vCPUs, 7 GB RAM. Chosen because it is available in Sweden Central with no quota restrictions. |
 | `--enable-cluster-autoscaler` | — | Allow Azure to add/remove VMs automatically based on load |
 | `--min-count` | `2` | Never go below 2 nodes (high availability baseline) |
 | `--max-count` | `10` | Scale up to 10 nodes under heavy load, scale back down when quiet |
-| `--attach-acr` | `atozreg556` | Grants the cluster the `AcrPull` role on your registry — it can pull images without a password |
+| `--attach-acr` | `<YOUR-REGISTRY>` | Grants the cluster the `AcrPull` role on your registry — it can pull images without a password |
 | `--generate-ssh-keys` | — | Creates an SSH key pair saved to `~/.ssh/`. Used as an emergency backdoor to log directly into a node for debugging. In normal use you never need it — you talk to the cluster through `kubectl`. |
 
 **What Azure creates behind the scenes:**
 1. A managed Kubernetes control plane (Azure manages this for free — it's the brain)
 2. 2 worker VMs in your subscription (these are the machines that run your app)
-3. A second resource group `MC_azure-ai-learning_atoz-chatbot-aks_*` to hold the underlying VMs, disks, and networking — Azure manages this automatically
+3. A second resource group `MC_<YOUR-RESOURCE-GROUP>_<YOUR-CLUSTER-NAME>_*` to hold the underlying VMs, disks, and networking — Azure manages this automatically
 
 **Note on VM availability:** `Standard_B2s` (burstable, cheapest) is not available for AKS
 in Sweden Central. `Standard_D2s_v3` is the next cheapest option and is fully available.
-Checked with: `az vm list-skus --location swedencentral --size Standard_D --output table`
+Checked with: `az vm list-skus --location <YOUR-REGION> --size Standard_D --output table`
 
 ```bash
 az aks create \
-  --name atoz-chatbot-aks \
-  --resource-group azure-ai-learning \
+  --name <YOUR-CLUSTER-NAME> \
+  --resource-group <YOUR-RESOURCE-GROUP> \
   --node-count 2 \
   --node-vm-size Standard_D2s_v3 \
   --enable-cluster-autoscaler \
   --min-count 2 \
   --max-count 10 \
-  --attach-acr atozreg556 \
+  --attach-acr <YOUR-REGISTRY> \
   --generate-ssh-keys
 # Takes 3-5 minutes. Azure provisions the control plane and worker VMs.
 ```
@@ -241,8 +241,8 @@ them to `~/.kube/config` on your machine.
 
 ```bash
 az aks get-credentials \
-  --name atoz-chatbot-aks \
-  --resource-group azure-ai-learning
+  --name <YOUR-CLUSTER-NAME> \
+  --resource-group <YOUR-RESOURCE-GROUP>
 
 # Verify your terminal is now connected to the cluster
 kubectl get nodes
@@ -290,14 +290,14 @@ no downtime.
 docker compose build
 
 # Tag with the next version number
-docker tag atoz-chatbot:local atozreg556.azurecr.io/atoz-chatbot:v2
+docker tag atoz-chatbot:local <YOUR-REGISTRY>.azurecr.io/atoz-chatbot:v2
 
 # Push to registry
-docker push atozreg556.azurecr.io/atoz-chatbot:v2
+docker push <YOUR-REGISTRY>.azurecr.io/atoz-chatbot:v2
 
 # Tell AKS to use the new image (rolling update — zero downtime)
 kubectl set image deployment/atoz-chatbot \
-  chatbot=atozreg556.azurecr.io/atoz-chatbot:v2
+  chatbot=<YOUR-REGISTRY>.azurecr.io/atoz-chatbot:v2
 
 # Watch the rollout
 kubectl rollout status deployment/atoz-chatbot
@@ -318,8 +318,8 @@ kubectl rollout undo deployment/atoz-chatbot
 ```bash
 # Enable cluster autoscaler on an existing cluster
 az aks update \
-  --name atoz-chatbot-aks \
-  --resource-group azure-ai-learning \
+  --name <YOUR-CLUSTER-NAME> \
+  --resource-group <YOUR-RESOURCE-GROUP> \
   --enable-cluster-autoscaler \
   --min-count 2 \
   --max-count 10
@@ -357,19 +357,19 @@ kubectl delete secret atoz-chatbot-secrets # delete (then recreate after .env ch
 
 # --- ACR ---
 az acr list --output table                 # list registries
-az acr repository list --name atozreg556  # list images
+az acr repository list --name <YOUR-REGISTRY>  # list images
 az acr repository show-tags \
-  --name atozreg556 \
+  --name <YOUR-REGISTRY> \
   --repository atoz-chatbot \
   --output table                           # list image versions
 
 # --- AKS cluster management ---
-az aks stop --name atoz-chatbot-aks \
-  --resource-group azure-ai-learning       # pause cluster (stops VM billing)
-az aks start --name atoz-chatbot-aks \
-  --resource-group azure-ai-learning       # resume cluster
-az aks delete --name atoz-chatbot-aks \
-  --resource-group azure-ai-learning --yes # delete cluster entirely
+az aks stop --name <YOUR-CLUSTER-NAME> \
+  --resource-group <YOUR-RESOURCE-GROUP>       # pause cluster (stops VM billing)
+az aks start --name <YOUR-CLUSTER-NAME> \
+  --resource-group <YOUR-RESOURCE-GROUP>       # resume cluster
+az aks delete --name <YOUR-CLUSTER-NAME> \
+  --resource-group <YOUR-RESOURCE-GROUP> --yes # delete cluster entirely
 ```
 
 ---
@@ -378,10 +378,10 @@ az aks delete --name atoz-chatbot-aks \
 
 | Resource | Name | Type | Location |
 |---|---|---|---|
-| Resource group | `azure-ai-learning` | Resource Group | Sweden Central |
-| Container registry | `atozreg556` | ACR Basic | Sweden Central |
-| Registry login server | `atozreg556.azurecr.io` | URL | — |
-| AKS cluster | `atoz-chatbot-aks` | AKS | Sweden Central |
+| Resource group | `<YOUR-RESOURCE-GROUP>` | Resource Group | Sweden Central |
+| Container registry | `<YOUR-REGISTRY>` | ACR Basic | Sweden Central |
+| Registry login server | `<YOUR-REGISTRY>.azurecr.io` | URL | — |
+| AKS cluster | `<YOUR-CLUSTER-NAME>` | AKS | Sweden Central |
 | Node VM size | `Standard_D2s_v3` | 2 vCPU / 7 GB RAM | — |
 | Node count | min 2 / max 10 | Autoscaler range | — |
 | Docker image | `atoz-chatbot` | — | — |
@@ -433,7 +433,7 @@ Each entry explains what the error means, why it happens, and exactly what fixed
 
 **The error:**
 ```
-The selected VM size 'Standard_B2s' is not available in location 'swedencentral'
+The selected VM size 'Standard_B2s' is not available in location '<YOUR-REGION>'
 for the selected subscription. Consider choosing a different VM size or a
 different location.
 ```
@@ -448,7 +448,7 @@ managed disk types. Not every VM family passes those constraints in every region
 Listed all VMs in the `Standard_D` family available in Sweden Central:
 ```bash
 az vm list-skus \
-  --location swedencentral \
+  --location <YOUR-REGION> \
   --size Standard_D \
   --output table
 ```
@@ -491,7 +491,7 @@ The `--wait` flag blocks the terminal until registration completes (1–2 minute
 
 **The error (from `kubectl describe pod <pod-name>`):**
 ```
-Failed to pull image "atozreg556.azurecr.io/atoz-chatbot:v1":
+Failed to pull image "<YOUR-REGISTRY>.azurecr.io/atoz-chatbot:v1":
 no match for platform in manifest: not found
 ```
 A misleading `401 Unauthorized` also appeared from the registry, which caused
@@ -506,7 +506,7 @@ AKS node pools use Intel/AMD CPUs (AMD64 / x86_64). When AKS tried to pull the
 ARM64 image, the container runtime rejected it because the architectures do not match.
 
 The `401 Unauthorized` appeared alongside it because `docker buildx --push` needs
-registry credentials at build time. Running `az acr login --name atozreg556` first
+registry credentials at build time. Running `az acr login --name <YOUR-REGISTRY>` first
 cleared that part.
 
 **Fix:**
@@ -514,7 +514,7 @@ Rebuild the image explicitly targeting AMD64 and push directly to the registry:
 ```bash
 docker buildx build \
   --platform linux/amd64 \
-  -t atozreg556.azurecr.io/atoz-chatbot:v1 \
+  -t <YOUR-REGISTRY>.azurecr.io/atoz-chatbot:v1 \
   --push \
   .
 ```
@@ -649,12 +649,12 @@ to point at it. Kubernetes sees a new image reference, pulls fresh, and rolls ou
 ```bash
 docker buildx build \
   --platform linux/amd64 \
-  -t atozreg556.azurecr.io/atoz-chatbot:v2 \
+  -t <YOUR-REGISTRY>.azurecr.io/atoz-chatbot:v2 \
   --push \
   .
 
 kubectl set image deployment/atoz-chatbot \
-  chatbot=atozreg556.azurecr.io/atoz-chatbot:v2
+  chatbot=<YOUR-REGISTRY>.azurecr.io/atoz-chatbot:v2
 
 kubectl get pods -w
 ```
@@ -669,9 +669,9 @@ pick it up automatically.
 
 | Item | Value |
 |---|---|
-| External IP | `4.165.158.46` |
-| Health endpoint | `http://4.165.158.46/health` |
-| Current image | `atozreg556.azurecr.io/atoz-chatbot:v2` |
+| External IP | `<YOUR-EXTERNAL-IP>` |
+| Health endpoint | `http://<YOUR-EXTERNAL-IP>/health` |
+| Current image | `<YOUR-REGISTRY>.azurecr.io/atoz-chatbot:v2` |
 | Running pods | 2 / 2 |
 | Status | Live |
 
