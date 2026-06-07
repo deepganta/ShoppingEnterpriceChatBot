@@ -1,11 +1,94 @@
-.DS_Store
+# ─── Python ───────────────────────────────────────────────────────────────────
 __pycache__/
 *.py[cod]
-.pytest_cache/
-.env
-database/ecommerce.db
-venv/
-.venv/
+*.pyo
+*.pyd
+*.so
+*.egg
 *.egg-info/
 dist/
 build/
+.eggs/
+wheels/
+
+# ─── Virtual environments ──────────────────────────────────────────────────────
+venv/
+.venv/
+env/
+.env/
+
+# ─── Environment / secrets ────────────────────────────────────────────────────
+# Never commit real secrets. Keep .env.example (safe placeholder file).
+.env
+.env.*
+!.env.example
+
+# Private keys, certificates, credentials
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.cer
+*_rsa
+*_rsa.pub
+*_ed25519
+*_ed25519.pub
+credentials.json
+secrets.json
+service_account*.json
+
+# Azure / cloud credentials
+azure_credentials.json
+.azure/
+kubeconfig
+*.kubeconfig
+
+# ─── Database ─────────────────────────────────────────────────────────────────
+database/ecommerce.db
+*.db
+*.sqlite
+*.sqlite3
+
+# ─── Test & coverage ──────────────────────────────────────────────────────────
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+*.coveragerc
+
+# ─── Logs & temp files ────────────────────────────────────────────────────────
+*.log
+*.tmp
+*.temp
+*.bak
+*.swp
+*.swo
+*~
+
+# ─── OS ───────────────────────────────────────────────────────────────────────
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+Thumbs.db
+desktop.ini
+
+# ─── Editors / IDEs ───────────────────────────────────────────────────────────
+.vscode/
+.idea/
+*.sublime-project
+*.sublime-workspace
+
+# ─── Jupyter ──────────────────────────────────────────────────────────────────
+.ipynb_checkpoints/
+*.ipynb
+
+# ─── Docker ───────────────────────────────────────────────────────────────────
+# docker-compose.override.yml can contain local overrides with secrets
+docker-compose.override.yml
+
+# ─── Claude internal ──────────────────────────────────────────────────────────
+.claude/
