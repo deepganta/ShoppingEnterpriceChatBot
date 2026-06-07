@@ -176,12 +176,53 @@ Go through every Python file listed below. Add a module-level docstring to every
 
 ---
 
+#### Additional requirement — Secret and sensitive value audit
+
+Before committing, do a full scan of every tracked file for any value that should not be public. This is a pre-GitHub-push safety check.
+
+**What to look for and mask:**
+
+| Pattern | What it looks like | Action |
+|---|---|---|
+| Real API keys | Long random strings (32+ chars) assigned to a variable | Replace with `<REDACTED>` |
+| Real endpoints | `https://<real-name>.cognitiveservices.azure.com` in code or docs | Replace with `https://<your-resource>.cognitiveservices.azure.com` |
+| Real passwords | Any `password = "..."` or `Pwd=...` not inside a placeholder | Replace with `<REDACTED>` |
+| JWT tokens | Three base64 segments separated by `.` (looks like `eyJ...`) | Replace with `<token-redacted>` |
+| Real IPs in code | Any hardcoded IP address inside Python files | Replace with a placeholder comment |
+| Bearer tokens | `Bearer eyJ...` in any non-test file | Replace with `Bearer <token>` |
+
+**Files to check line by line:**
+- All `.py` files under `chatbot/` and `database/`
+- `communication.md` — search for any accidentally pasted key or token
+- `PROJECT_OVERVIEW.md`
+- `deployment-commands.md`
+- All files under `k8s/`
+- `scripts/docker-entrypoint.sh`
+- `.env.example` — must contain only placeholder values, never real values
+
+**Scan command to run:**
+```bash
+# Check for long suspicious strings in tracked files
+git ls-files | xargs grep -rn -e "[A-Za-z0-9+/]\{40,\}" | grep -iv "schema\|field\|column\|function\|import\|class\|description\|pattern\|checklist\|criteria\|instruction"
+
+# Check for real Azure endpoints
+git ls-files | xargs grep -rn "cognitiveservices\.azure\.com\|\.search\.windows\.net\|\.database\.windows\.net" | grep -v "placeholder\|your-\|<your\|example\|#"
+
+# Check for JWT-shaped tokens
+git ls-files | xargs grep -rn "eyJ[A-Za-z0-9_-]\{20,\}"
+```
+
+If you find anything: replace the real value in the file, stage the change, and note every replacement in your done report.
+
+---
+
 #### Done Criteria for TASK-016
 
 - `PROJECT_OVERVIEW.md` contains all 11 sections listed above
 - Every file in the codebase table has a module-level docstring
 - Every public function and class has a docstring
 - Non-obvious logic has a short inline comment explaining the why
+- Secret audit complete — all findings listed in done report (or "none found")
 - `pytest chatbot/tests/test_pipeline.py -v` still passes 10/10 (no logic was changed)
 - Commit to `dev-1`, report commit hash here
 

@@ -2,6 +2,15 @@
 
 > This document is the living reference for the current tracked codebase. It explains what the project does, how the pipeline is wired, what data exists locally, which files matter, and what work is complete versus still ahead.
 
+---
+
+> **Built with AI-assisted development.**
+> This entire project — architecture, backend, pipeline, safety guardrails, deployment, and documentation — was built using vibe coding: directing AI agents to plan, write, review, and deploy every component.
+> **Claude** (Anthropic) served as the AI Manager and primary Developer throughout the project.
+> **Codex** (OpenAI) contributed as a supporting developer on selected tasks.
+
+---
+
 **Company:** A to Z Shopping Services  
 **Product:** Customer support chatbot for orders, returns, refunds, product questions, and policy guidance  
 **Primary local entrypoint:** `uvicorn chatbot.api:app --reload --port 8000`
