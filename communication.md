@@ -94,8 +94,14 @@ The file must cover all of the following sections. Write in plain, clear English
 
 **Required sections:**
 
-**1. Project summary**
+**1. Project summary — Phase 1**
 What the project is, what it does, who uses it, what problem it solves. Two to three paragraphs.
+Clearly label this as **Phase 1** at the top. Explain that Phase 1 is the complete, deployed,
+production-ready customer support chatbot. Phase 2 is planned but not yet built (see Section 12).
+
+Also include the vibe coding attribution — this project was built entirely using AI-assisted
+development with Claude (Anthropic) as the AI Manager and primary Developer, and Codex (OpenAI)
+as a contributing developer.
 
 **2. Architecture overview**
 An ASCII diagram showing the full system:
@@ -112,7 +118,9 @@ User → FastAPI (chatbot/api.py)
 Explain what each node in the pipeline does in one sentence.
 
 **3. Complete file inventory**
-Every file in the project listed with a one-line description of what it does. Organised by directory. Include all Python files, all config files, all frontend files, all k8s manifests, all scripts.
+Every file in the project listed with a one-line description of what it does. Organised by directory.
+Include all Python files, all config files, all frontend files, all k8s manifests, all scripts,
+and both documentation files (`PROJECT_OVERVIEW.md`, `deployment-commands.md`).
 
 **4. LangGraph pipeline — node-by-node breakdown**
 For each node (`sanitizer`, `auth_guard`, `judge`, `sql_tool`, `rag_tool`, `responder`, `output_safety`):
@@ -126,7 +134,8 @@ For each node (`sanitizer`, `auth_guard`, `judge`, `sql_tool`, `rag_tool`, `resp
 A table listing every intent the judge can classify, what it means, and which tool handles it.
 
 **6. Output safety and guardrails (TASK-014)**
-Explain the four safety checks: entity ownership, PII leak, grounding, intent-outcome mismatch. For each: what it checks, what threshold it uses, what happens if it fails.
+Explain the four safety checks: entity ownership, PII leak, grounding, intent-outcome mismatch.
+For each: what it checks, what threshold it uses, what happens if it fails.
 
 **7. SQL data isolation**
 Explain the `_verify_entity_belongs_to_customer` pattern — where it is called, why it matters.
@@ -135,13 +144,45 @@ Explain the `_verify_entity_belongs_to_customer` pattern — where it is called,
 A table of all 24 env vars from `.env.example`: name, required/optional, what it controls.
 
 **9. How to run locally**
-Step-by-step: clone, create `.env`, install deps, run `python database/setup_db.py`, start with `uvicorn`. Also the Docker path: `docker compose up`.
+Step-by-step: clone, create `.env`, install deps, run `python database/setup_db.py`, start with
+`uvicorn`. Also the Docker path: `docker compose up`.
 
-**10. How to deploy to AKS**
-Point to `deployment-commands.md` for the full guide. Summarise the 6 key steps here (ACR push → AKS cluster → credentials → secret → apply k8s/ → verify).
+**10. Deployment (AKS)**
+Do NOT duplicate the full deployment guide here. Instead:
+- State that the app is containerised (Docker) and deployed on Azure Kubernetes Service (AKS).
+- List the 6 key steps at a high level: build image → push to ACR → create AKS cluster →
+  create k8s secret from .env → apply k8s/ manifests → verify health endpoint.
+- Add a clear callout: `> Full step-by-step deployment guide with all commands, flags, and error log: see **deployment-commands.md**`
+- Mention the k8s files: `k8s/deployment.yaml` (2 replicas, resource limits, health probes),
+  `k8s/service.yaml` (LoadBalancer on port 80).
 
-**11. Task history**
-A table of all 16 tasks (TASK-001 through TASK-016): task name, assigned to, status (all ✅ except TASK-016 which is 🔄).
+**11. Task history — Phase 1**
+A table of all 16 tasks (TASK-001 through TASK-016): task name, assigned to, status.
+All TASK-001 through TASK-015 are ✅ complete and merged. TASK-016 is 🔄 in progress.
+Include a note that this table covers Phase 1 only. Phase 2 tasks will be tracked separately.
+
+**12. Phase 2 roadmap (planned — not yet built)**
+Write this section clearly as future work, not current functionality. Cover the following three
+planned initiatives:
+
+**12a. MCP tool servers**
+The current `chatbot/tools/sql_tool.py` and `chatbot/tools/rag_tool.py` are plain Python
+functions called directly inside the LangGraph pipeline. In Phase 2, these will be migrated
+to **MCP (Model Context Protocol) servers** — standardised tool interfaces that any MCP-compatible
+agent or LLM can call. This makes the tools reusable beyond this chatbot, enables remote tool
+execution, and aligns with the emerging industry standard for LLM tool use.
+
+**12b. Multi-turn conversation with history**
+The current system supports a short in-memory conversation window (last 10 turns passed in the
+API request). Phase 2 will add **persistent conversation history** — conversations saved to the
+database, a UI to browse previous conversations, and the ability to resume any past session.
+
+**12c. Credit-based system**
+A usage credit system will be added to the database — each customer gets a credit balance,
+API calls consume credits, and credits can be topped up. This enables rate limiting, monetisation,
+and per-customer usage tracking.
+
+The main engineering focus of Phase 2 is the MCP migration.
 
 ---
 
