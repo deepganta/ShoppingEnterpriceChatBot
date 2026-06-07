@@ -77,6 +77,18 @@ main  ────────────────────────�
 **Assigned at:** 2026-06-06
 **Branch:** `dev-1`
 
+### [IN PROGRESS] Task: TASK-015 — Local Containerization (Docker + docker-compose) — Dev-1
+**Started:** 2026-06-06 19:38
+**Approach:** Create the four required container files, make the entrypoint preserve the named SQLite volume by seeding only on first run, then verify build, startup, health, frontend, auth, chat, and restart persistence before committing.
+
+### [DONE] Task: TASK-015 — Local Containerization (Docker + docker-compose) — Dev-1
+**Completed:** 2026-06-06 19:45
+**Branch:** dev-1
+**Commit hash:** 41e6533
+**What was done:** Added the required `Dockerfile`, `docker-compose.yml`, `.dockerignore`, and executable `scripts/docker-entrypoint.sh`. The entrypoint seeds the SQLite database on first run only so the named Docker volume can preserve data across restarts instead of being reset on every container start.
+**Files modified:** .dockerignore, Dockerfile, docker-compose.yml, scripts/docker-entrypoint.sh
+**Notes for Manager:** Local non-Docker smoke test passed: `sh -n scripts/docker-entrypoint.sh`, `GET /health`, `GET /`, `POST /auth/login`, and authenticated `POST /chat` all succeeded when running the app locally with `uvicorn`. I could not run `docker build` / `docker compose up` in this environment because `docker` is not installed here (`docker not found`). There is also a pre-existing unrelated unstaged diff in `chatbot/judge.py` that was intentionally excluded from commit `41e6533`.
+
 #### What this task builds
 
 A complete local container setup so the chatbot can be built and run with a single `docker compose up` command, connecting to the already-provisioned Azure services (Azure OpenAI, AI Search, Content Safety). No AKS, no cloud deploy in this task — local Docker only. Four files to create, nothing in the existing codebase to modify.
